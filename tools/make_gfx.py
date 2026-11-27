@@ -108,37 +108,46 @@ def save(img, name):
 
 
 # -----------------------------------------------------------------------------
-# Chevalier (même silhouette que l'original : heaume carré, visière, 2 jambes)
+# Chevalier : le skin d'origine (heaume carré gris, visière à 3 fentes, 2 jambes)
+# redessiné proprement en pleine résolution 32x32, couleurs nettes, contour net.
 # -----------------------------------------------------------------------------
 KNIGHT_PAL = {
-    "H": (214, 214, 226), "h": (160, 160, 176), "s": (108, 108, 128), "S": (84, 84, 102),
-    "v": (38, 38, 54), "E": (130, 210, 255), "m": (138, 138, 156), "b": (120, 74, 40),
-    "B": (232, 190, 70), "d": (70, 60, 74), "p": (200, 40, 52), "P": (250, 110, 110),
+    "k": (30, 28, 40), "H": (192, 192, 208), "L": (152, 152, 168), "M": (116, 116, 132),
+    "D": (78, 78, 94), "V": (40, 40, 52), "S": (216, 220, 232),
 }
-KNIGHT_BASE = [
-    "................",
-    ".........pp.....",
-    "........pPp.....",
-    ".....HHHHHHS....",
-    "....HHhhhhhhS...",
-    "....Hhhhhhhhs...",
-    "....vvvvvvvvs...",
-    "....vvvvEvvEs...",
-    "....hhhhhhhhs...",
-    "....mmmmmmmms...",
-    "....bbbbBbbbs...",
+KNIGHT_HURT_PAL = dict(KNIGHT_PAL)
+KNIGHT_HURT_PAL.update({"H": (240, 176, 176), "L": (214, 132, 134), "M": (182, 98, 104), "D": (128, 60, 70), "S": (255, 230, 230)})
+
+KNIGHT_TOP = [
+    ".kkkkkkkkkkkkk.",
+    "kHHHHLLLLLLLMDk",
+    "kHLLLLMMMMMMMDk",
+    "kHLkkkkkkkkkMDk",
+    "kLLkVSVSVSVkMDk",
+    "kLLkVSVSVSVkMDk",
+    "kLLkkkkkkkkkMDk",
+    "kLLMMMMMMMMMMDk",
+    "kLMMMMMMMMMMMDk",
+    "kLMMMMMMMMMMDDk",
+    "kDDDDDDDDDDDDDk",
+    "kHHHHHHHHHHHLDk",
+    "kLLLLLLLLLLLLDk",
+    "kLLLLLLLLLLLMDk",
 ]
 KNIGHT_LEGS = {
-    "A": ["....mmmmmmmms...", "....mmms.mmms...", "....mmms.mmms...", "....ddd..ddd....", "................"],
-    "B": ["....mmmmmmmms...", "....mmms.mmms...", "....ddd..mmms...", ".........ddd....", "................"],
-    "C": ["....mmmmmmmms...", "....mmms.mmms...", "....mmms.ddd....", "....ddd.........", "................"],
+    "A": ["kMMMMMDkDMMMMDk", "kDDDDDk.kDDDDDk", ".kkkkk...kkkkk."],
+    "B": ["kDDDDDkkDMMMMDk", ".kkkkk..kDDDDDk", ".........kkkkk."],
+    "C": ["kMMMMMDkkDDDDDk", "kDDDDDk..kkkkk.", ".kkkkk........."],
 }
 
 
 def knight_frames(pal):
     frames = []
     for k in ("A", "B", "A", "C"):
-        frames.append(up2(outline(from_ascii(KNIGHT_BASE + KNIGHT_LEGS[k], pal))))
+        art = from_ascii(KNIGHT_TOP + KNIGHT_LEGS[k], pal)
+        img = Image.new("RGBA", (32, 32), CLEAR)
+        img.paste(art, (9, 9))
+        frames.append(img)
     return frames
 
 
@@ -533,9 +542,7 @@ def pedestal():
 def main():
     os.makedirs(OUT, exist_ok=True)
     save(strip(knight_frames(KNIGHT_PAL)), "knight")
-    hurt = {k: v for k, v in KNIGHT_PAL.items()}
-    hurt.update({"H": (255, 200, 200), "h": (236, 130, 130), "m": (220, 110, 110), "s": (170, 70, 80), "S": (140, 50, 60)})
-    save(strip(knight_frames(hurt)), "knight_hurt")
+    save(strip(knight_frames(KNIGHT_HURT_PAL)), "knight_hurt")
     save(strip([up2(outline(from_ascii(SKEL_TOP + SKEL_LEGS[k], SKEL_PAL))) for k in ("A", "B")]), "skeleton")
     save(strip([up2(outline(from_ascii(SLIME_A, SLIME_PAL))), up2(outline(from_ascii(SLIME_B, SLIME_PAL)))]), "slime")
     save(strip([up2(outline(from_ascii(SLIME_A, SLIME_GOLD))), up2(outline(from_ascii(SLIME_B, SLIME_GOLD)))]), "slime_gold")
