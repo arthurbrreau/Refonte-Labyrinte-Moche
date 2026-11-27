@@ -1,95 +1,64 @@
-#include "raylib.h"
+// =============================================================================
+//  KNIGHT MAZE : LA DESCENTE  -  PADARMA Edition
+//  main.c : fenêtre, boucle principale, rendu pixel-perfect mis à l'échelle.
+// =============================================================================
 #include "game.h"
-
-
-// Gestionnaire de texture
-Texture2D gTileTextures[13];
-int gTileTextureCount = 0;
-
+#include <time.h>
+#include <math.h>
 
 int main(void)
 {
-    const int screenWidth = BOARD_COLS * TILE_SIZE;
-    const int screenHeight = BOARD_ROWS * TILE_SIZE;
-
-    InitWindow(screenWidth, screenHeight, "Knight Maze - PADARMA Edition");
-
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    InitWindow(1280, 720, "Knight Maze : La Descente - PADARMA Edition");
+    SetWindowMinSize(VIEW_W, VIEW_H);
     InitAudioDevice();
-
+    SetExitKey(KEY_NULL);           // Echap sert à la pause
     SetTargetFPS(60);
+    SetRandomSeed((unsigned int)time(NULL));
 
-    // Chargement des textures
-    gTileTextures[0] = LoadTexture("assets/sol.png");
-    gTileTextures[1] = LoadTexture("assets/wall.png");
-    gTileTextures[2] = LoadTexture("assets/knight.png");
-    gTileTextures[3] = LoadTexture("assets/skeleton.png");
-    gTileTextures[5] = LoadTexture("assets/trophy.png");
-    gTileTextures[6] = LoadTexture("assets/hermes.png");
-    gTileTextures[7] = LoadTexture("assets/lunettes.png");
-    gTileTextures[8] = LoadTexture("assets/coeur.png");
-    gTileTextures[9] = LoadTexture("assets/knight_hurt1.png");
-    gTileTextures[10] = LoadTexture("assets/knight_left.png");
-    gTileTextures[11] = LoadTexture("assets/trap_v4.png");
-    gTileTextures[12] = LoadTexture("assets/Piege_portail-2.png");
+    AssetsLoad();
 
-    gTileTextureCount = 13;
-   
+    // le monde est rendu en 640x360 puis agrandi : pixels nets
+    RenderTexture2D target = LoadRenderTexture(VIEW_W, VIEW_H);
+    SetTextureFilter(target.texture, TEXTURE_FILTER_POINT);
 
-    
+    GameBoot();
 
-    
-    Board board = {0}; 
-    GameInit(&board);
-
-    Music music = LoadMusicStream("assets/Panjabi.ogg");
-    gDeathSound = LoadSound("assets/gameover.mp3");
-    gHitSound = LoadSound("assets/hurt_sound.mp3");
-    gVictoryMusic = LoadSound("assets/Panjabi2m.ogg");
-    gFlash = LoadSound("assets/kachow.mp3");
-    gHeart = LoadSound("assets/heart.ogg");
-    gPiegeSound = LoadSound("assets/trap_sound.mp3");
-    gTpSound = LoadSound("assets/tp_sound.mp3");
-
-    gVision = LoadSound("assets/vision.mp3");
-    SetSoundVolume(gVision, 0.2f); // son vision trop fort donc
-    
-    //---Gestion du son pour l'ennemi---//
-    gEnemyMusic = LoadSound("assets/thecroods.mp3");
-    SetSoundVolume(gEnemyMusic, 0.3f);
-    PlaySound(gEnemyMusic);
-    //-------//
-
-
-    PlayMusicStream(music);
-    SetMusicVolume(music, 0.0f);
-
-    while (!WindowShouldClose())
+    while (!WindowShouldClose() && !G.quit)
     {
-        UpdateMusicStream(music);
+        float dt = GetFrameTime();
+        if (dt > 1.0f / 30.0f) dt = 1.0f / 30.0f;
 
-        float dt = GetFrameTime(); 
+        // mise à l'échelle (entière quand c'est possible)
+        float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
+        float scale = fminf(sw / VIEW_W, sh / VIEW_H);
+        if (scale >= 1.0f && fabsf(scale - floorf(scale)) < 0.15f) scale = floorf(scale);
+        G.screenScale = scale;
+        G.screenOffset = (Vector2){ floorf((sw - VIEW_W * scale) / 2), floorf((sh - VIEW_H * scale) / 2) };
 
-        GameUpdate(&board, dt);
+        Vector2 m = GetMousePosition();
+        G.mouseScreen = m;
+        Vector2 virt = { (m.x - G.screenOffset.x) / scale, (m.y - G.screenOffset.y) / scale };
+        G.mouseWorld = GetScreenToWorld2D(virt, G.cam);
 
+        AutotestUpdate();
+        GameUpdate(dt);
+
+        BeginTextureMode(target);
+        GameDrawWorld();
+        EndTextureMode();
 
         BeginDrawing();
-        ClearBackground(RAYWHITE);
-
-        GameDraw(&board);
-        DrawFPS(10, 10);
-
-        DrawText(TextFormat("PV : %d", gPlayer.pv), 95, 10, 20, RED);
-
+        ClearBackground(BLACK);
+        DrawTexturePro(target.texture, (Rectangle){ 0, 0, VIEW_W, -VIEW_H },
+                       (Rectangle){ G.screenOffset.x, G.screenOffset.y, VIEW_W * scale, VIEW_H * scale },
+                       (Vector2){ 0 }, 0, WHITE);
+        GameDrawUI();
         EndDrawing();
     }
 
-    // Libération mémoire
-    for (int i = 0; i < gTileTextureCount; i++)
-    {
-        UnloadTexture(gTileTextures[i]);
-    }
-
-    UnloadMusicStream(music);
+    UnloadRenderTexture(target);
+    AssetsUnload();
     CloseAudioDevice();
     CloseWindow();
     return 0;

@@ -3,3 +3,6 @@ game.exe
 game
 .vscode/*
 Makefile
+.DS_Store
+scores.txt
+shot_*.png

@@ -1,612 +1,934 @@
+// =============================================================================
+//  game.c : machine à états, chargement des étages, peuplement des salles,
+//           logique des salles verrouillées, progression, scores.
+// =============================================================================
 #include "game.h"
-#include "stdlib.h"
-#include "math.h"
-#include <time.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
 
+Game G;
 
-extern Texture2D gTileTextures[];
-extern int gTileTextureCount;
-Player gPlayer; // appel du joueur global
-Enemy gEnemies[5]; // tableau d'ennemis avec taille max 5
-Trophe gTrophe;
-Piège gPiège; //appel piège
-Sound gDeathSound; // son de mort
-Sound gHitSound; // son de dommage
-Sound gEnemyMusic; // son sur l'ennemi
-Sound gVictoryMusic; // musique de victoire
-Sound gFlash; // son power up vitesse
-Sound gVision; // son power up vision
-Sound gHeart; // son power up coeur
-Sound gPiegeSound; // son piège
-Sound gTpSound; // son tp
-PowerUp gPowerUp; // powerup global
-int visionRadius = 1; // rayon de vision du joueur
-float moveDelay = 0.15f;
-float scoreBoard[MAX_RECORDS] = {9999, 9999, 9999, 9999, 9999}; // tableau des 5 meilleurs scores
-static float startTime = 0; // temps de début du jeu
-float gTimer = 0; // temps écoulé depuis le début du jeu
-int nbVictoires = 0; // nombre de victoires
-int nbDeath = 0; // nombre de morts
-int MAX_ENEMIES = 2; // nombre max d'ennemis, modifiable en fonction des victoires
+#define SCORES_FILE "scores.txt"
 
-// ******************************************
-// ******************************************
-
-static bool TileContains(const Tile *t, int texIndex) //fonction bool pour vérifier si une texture précise est présente dans une tuile
+// ----------------------------------------------------------------------------
+// Messages
+// ----------------------------------------------------------------------------
+void GameMessage(const char *text, Color color)
 {
-    for (int i = 0; i < t->layerCount; i++) //parcours toute les couches de la tuile
+    strncpy(G.msg, text, sizeof(G.msg) - 1);
+    G.msg[sizeof(G.msg) - 1] = 0;
+    G.msgColor = color;
+    G.msgT = 3.0f;
+}
+
+void GameBanner(const char *title, const char *sub)
+{
+    strncpy(G.banner, title, sizeof(G.banner) - 1);
+    G.banner[sizeof(G.banner) - 1] = 0;
+    strncpy(G.subBanner, sub ? sub : "", sizeof(G.subBanner) - 1);
+    G.subBanner[sizeof(G.subBanner) - 1] = 0;
+    G.bannerT = 3.2f;
+}
+
+float GameDifficulty(void)
+{
+    float d = 1.0f + 0.22f * (G.floor - 1);
+    if (G.floor > FINAL_FLOOR) d += 0.08f * (G.floor - FINAL_FLOOR);
+    return d;
+}
+
+// ----------------------------------------------------------------------------
+// Scores
+// ----------------------------------------------------------------------------
+void ScoresLoad(void)
+{
+    G.scoreCount = 0;
+    FILE *f = fopen(SCORES_FILE, "r");
+    if (!f) return;
+    ScoreEntry s;
+    int won;
+    while (G.scoreCount < MAX_SCORES && fscanf(f, "%d %d %d %d %f %d", &s.score, &s.floor, &s.kills, &s.level, &s.time, &won) == 6)
     {
-        if (t->layers[i] == texIndex)  //si l'index de la couche correspond à l'index recherché la fonction renvoie true 
-            return true;
+        s.won = won != 0;
+        G.scores[G.scoreCount++] = s;
     }
-    return false;
+    fclose(f);
 }
 
-static void TileClear(Tile *t)
+void ScoresSave(void)
 {
-    t->layerCount = 0;
-    for (int i = 0; i < MAX_LAYERS; i++)
+    if (G.bot) return;   // pas de pollution des records pendant les tests
+    FILE *f = fopen(SCORES_FILE, "w");
+    if (!f) return;
+    for (int i = 0; i < G.scoreCount; i++)
     {
-        t->layers[i] = -1;
+        ScoreEntry *s = &G.scores[i];
+        fprintf(f, "%d %d %d %d %.2f %d\n", s->score, s->floor, s->kills, s->level, s->time, s->won ? 1 : 0);
+    }
+    fclose(f);
+}
+
+static int ComputeScore(void)
+{
+    return G.kills * 10 + G.goldTotal * 2 + (G.floor - 1) * 250 + G.bossKills * 1500 + G.player.level * 50 + (G.won ? 2000 : 0);
+}
+
+static void RecordScore(void)
+{
+    G.score = ComputeScore();
+    ScoreEntry e = { G.score, G.floor, G.kills, G.player.level, G.runTime, G.won };
+    int pos = G.scoreCount;
+    for (int i = 0; i < G.scoreCount; i++)
+        if (e.score > G.scores[i].score) { pos = i; break; }
+    G.lastScoreRank = -1;
+    G.newRecord = false;
+    if (pos >= MAX_SCORES) return;
+    int n = G.scoreCount < MAX_SCORES ? G.scoreCount + 1 : MAX_SCORES;
+    for (int i = n - 1; i > pos; i--) G.scores[i] = G.scores[i - 1];
+    G.scores[pos] = e;
+    G.scoreCount = n;
+    G.lastScoreRank = pos;
+    G.newRecord = (pos == 0);
+    ScoresSave();
+}
+
+// ----------------------------------------------------------------------------
+// Peuplement des étages
+// ----------------------------------------------------------------------------
+static EnemyType PickEnemyType(void)
+{
+    float w[E_TYPE_COUNT] = { 0 };
+    w[E_SKELETON] = 5;
+    w[E_BAT] = 2;
+    w[E_SLIME] = 2;
+    if (G.floor >= 2) w[E_ARCHER] = 3;
+    if (G.floor >= 3) w[E_BRUTE] = 1.2f;
+    if (G.floor >= 4) { w[E_MAGE] = 1.5f; w[E_BRUTE] = 2.0f; }
+    switch (G.world.biome)
+    {
+        case BIOME_CRYPT:  w[E_SKELETON] *= 1.3f; break;
+        case BIOME_DESERT: w[E_ARCHER] *= 1.6f; w[E_BRUTE] *= 1.4f; break;
+        case BIOME_ABYSS:  w[E_SLIME] *= 2.2f; w[E_BAT] *= 1.6f; break;
+        case BIOME_HELL:   w[E_MAGE] *= 1.5f; break;
+        default: break;
+    }
+    float total = 0;
+    for (int i = 0; i < E_TYPE_COUNT; i++) total += w[i];
+    float r = RandF(0, total);
+    for (int i = 0; i < E_TYPE_COUNT; i++)
+    {
+        if (r < w[i]) return (EnemyType)i;
+        r -= w[i];
+    }
+    return E_SKELETON;
+}
+
+static void SpawnGroup(int roomId, int count)
+{
+    for (int k = 0; k < count; k++)
+    {
+        Vector2 p = WorldRandomFloorInRoom(roomId, 1);
+        int idx = EnemySpawn(PickEnemyType(), p, roomId, false);
+        if (idx >= 0) G.enemies[idx].spawnT = 0;
     }
 }
 
-static bool TilePush(Tile *t, int texIndex)
+// vague d'embuscade : les ennemis surgissent du sol, loin du joueur
+static void SpawnWave(int roomId, int count)
 {
-    if (t->layerCount >= MAX_LAYERS)
-        return false;
-    t->layers[t->layerCount++] = texIndex;
-    return true;
-}
-
-static int TilePop(Tile *t)
-{
-    if (t->layerCount <= 0) 
-        return -1;
-    int tex = t->layers[--t->layerCount];
-    t->layers[t->layerCount] = -1;
-    return tex;
-}
-
-float DistancePlayerEnemy()
-{
-    float minDist = 9999.0f;    // très grande valeur initiale pour être sûr que la première distance calculée sera plus petite 
-
-    for (int i = 0; i < MAX_ENEMIES; i++)
+    for (int k = 0; k < count; k++)
     {
-        float dx = (float)gPlayer.x - (float)gEnemies[i].x; // différence de position en X
-        float dy = (float)gPlayer.y - (float)gEnemies[i].y; // différence de position en Y
-        float dist = sqrtf(dx * dx + dy * dy);  
-
-        if (dist < minDist) // si cette distance est la plus petite rencontrée jusqu'à présent
-            minDist = dist; // on la garde comme nouvelle distance minimale
+        Vector2 p = WorldRandomFloorInRoom(roomId, 1);
+        for (int t = 0; t < 10 && Vector2Distance(p, G.player.pos) < 90; t++) p = WorldRandomFloorInRoom(roomId, 1);
+        int idx = EnemySpawn(PickEnemyType(), p, roomId, false);
+        if (idx >= 0) { G.enemies[idx].awake = true; G.enemies[idx].spawnT = 0.7f; }
+        FxBurst(p, 10, 80, 0.6f, 6, (Color){ 90, 70, 110, 255 }, FX_SMOKE);
     }
-    return minDist;
 }
 
-
-// ******************************************
-// Gestion du board et des entrées
-
-
-
-int maze[BOARD_ROWS][BOARD_COLS] = {
-    {1,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1},
-    {1,0,0,0,1,0,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,0,0,1,0,0,0,1,0,1},
-    {1,0,1,0,1,0,1,1,0,1,1,0,1,1,0,1,0,1,0,1,1,0,1,1,0,1,1,1,0,1,0,0,0,0},
-    {1,0,1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1,0,1,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
-    {0,0,1,1,1,1,0,1,1,1,1,0,1,0,1,1,0,0,0,1,0,0,1,1,1,1,0,1,0,1,0,1,0,1},
-    {1,0,0,0,0,0,0,0,0,0,1,0,1,0,0,0,0,1,0,1,1,0,1,0,0,1,0,1,0,1,1,1,0,0},
-    {1,1,1,1,0,1,1,1,1,0,1,0,1,1,1,1,0,1,0,0,1,0,1,1,0,0,0,1,1,1,0,1,0,1},
-    {1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1,0,1,1,0,0,0,0,1,0,1,0,0,0,0,0,1,0,1},
-    {1,0,1,1,1,1,1,0,1,1,0,1,1,1,0,1,0,0,1,1,1,1,0,1,0,1,1,1,0,1,0,1,0,1},
-    {1,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,1,0,0,0,1},
-    {1,1,0,1,1,0,1,1,1,1,1,1,0,0,0,1,1,1,1,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0},
-    {0,0,0,0,1,0,0,0,0,0,0,1,0,1,0,0,0,0,0,1,0,1,0,0,0,1,0,0,0,0,0,1,0,1},
-    {1,0,1,0,1,1,0,1,1,1,0,1,0,1,1,1,1,1,0,1,0,1,1,1,0,1,1,1,0,1,1,1,0,1},
-    {1,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,1,0,0,0,1,0,1,0,0,0,1},
-    {1,0,1,1,1,0,1,1,0,1,1,1,1,0,1,1,0,1,0,1,1,1,0,1,1,1,0,1,0,1,0,1,1,1},
-    {1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,1,0,0,0,1,0,1,0,0,0,1,0,1},
-    {1,1,1,1,0,1,0,1,1,1,0,1,1,1,0,1,1,1,1,1,0,1,1,1,0,0,0,1,0,1,0,1,0,0},
-    {1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,0,1},
-    {0,0,1,1,0,1,1,1,1,1,1,1,0,1,1,1,1,1,0,1,1,1,0,1,0,1,1,1,0,1,0,1,0,1},
-    {1,0,0,1,0,1,0,0,0,1,0,1,0,0,0,1,0,1,0,0,0,0,0,1,0,1,0,1,0,1,0,0,0,1},
-    {1,0,0,1,0,0,0,1,0,0,0,1,0,1,0,0,0,1,0,1,0,1,0,1,0,0,0,1,0,1,0,1,0,1},
-    {1,1,1,1,0,1,1,1,1,1,0,1,1,1,0,1,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,1,0,1},
-};
-
-void UpdateRecords(float currentTime)
+static EnemyType PickEliteType(void)
 {
-    for (int i = 0; i < MAX_RECORDS; i++)
+    if (G.floor <= 1) return E_SKELETON;
+    if (G.floor == 2) return Chance(0.5f) ? E_ARCHER : E_SKELETON;
+    if (G.floor == 3) return E_BRUTE;
+    EnemyType opts[4] = { E_BRUTE, E_MAGE, E_SLIME, E_ARCHER };
+    return opts[RandI(0, 3)];
+}
+
+static ShopKind PickShopKind(bool allowKey)
+{
+    float w[SHOP_COUNT] = { 3, 3, 2, 1.5f, 1.5f, allowKey ? 0.8f : 0 };
+    float total = 0;
+    for (int i = 0; i < SHOP_COUNT; i++) total += w[i];
+    float r = RandF(0, total);
+    for (int i = 0; i < SHOP_COUNT; i++)
     {
-        if (currentTime < scoreBoard[i])    // si le temps actuel est meilleur qu'un des records
+        if (r < w[i]) return (ShopKind)i;
+        r -= w[i];
+    }
+    return SHOP_POTION;
+}
+
+static int ShopPrice(ShopKind k)
+{
+    static const int base[SHOP_COUNT] = { 15, 12, 8, 45, 55, 60 };
+    return (int)(base[k] * (1.0f + 0.12f * (G.floor - 1)));
+}
+
+static void PopulateFloor(void)
+{
+    World *w = &G.world;
+    for (int i = 0; i < w->roomCount; i++)
+    {
+        Room *r = &w->rooms[i];
+        Vector2 center = TileCenter(r->x + r->w / 2, r->y + r->h / 2);
+        switch (r->type)
         {
-            // va décaler les scores plus bas
-            for (int j = MAX_RECORDS - 1; j > i; j--)
+            case ROOM_START:
+                if (G.floor == 1)
+                {
+                    PickupSpawn(PK_CHEST, Vector2Add(center, (Vector2){ 48, 0 }), 0);
+                }
+                r->cleared = true;
+                break;
+            case ROOM_COMBAT:
             {
-                scoreBoard[j] = scoreBoard[j - 1];
+                int n = 1 + (r->w * r->h) / 34 + G.floor / 2 + RandI(-1, 1);
+                if (G.floor == 1) n -= 1;
+                if (n < 2) n = 2;
+                if (n > 12) n = 12;
+                if (G.floor >= 2 && Chance(0.22f))
+                {
+                    r->waves = 1 + (G.floor >= 6 ? 1 : 0);
+                    n = n * 2 / 3 + 1;
+                }
+                SpawnGroup(i, n);
+                if (Chance(0.15f) || r->waves > 0) PickupSpawn(PK_CHEST, WorldRandomFloorInRoom(i, 1), 0);
+                break;
             }
-            scoreBoard[i] = currentTime; // insère le nouveau record
+            case ROOM_ELITE:
+            {
+                int idx = EnemySpawn(PickEliteType(), center, i, true);
+                if (idx >= 0) G.enemies[idx].spawnT = 0;
+                SpawnGroup(i, 2 + G.floor / 3);
+                break;
+            }
+            case ROOM_TREASURE:
+                PickupSpawn(PK_RELIC, center, 0);
+                PickupSpawn(PK_CHEST, Vector2Add(center, (Vector2){ 0, 40 }), 0);
+                if (Chance(0.6f)) SpawnGroup(i, 2 + G.floor / 2);
+                else r->cleared = true;
+                break;
+            case ROOM_SHOP:
+            {
+                bool allowKey = !w->stairsOpen && Chance(0.5f);
+                ShopKind used[3];
+                for (int k = 0; k < 3; k++)
+                {
+                    ShopKind kind;
+                    int tries = 0;
+                    bool dup;
+                    do
+                    {
+                        kind = PickShopKind(allowKey);
+                        dup = false;
+                        for (int j = 0; j < k; j++) if (used[j] == kind) dup = true;
+                    } while (dup && ++tries < 30);
+                    used[k] = kind;
+                    Pickup *p = PickupSpawn(PK_SHOP, TileCenter(r->x + r->w / 2 - 2 + k * 2, r->y + r->h / 2 + 1), 0);
+                    if (p) { p->shopKind = kind; p->price = ShopPrice(kind); }
+                }
+                r->cleared = true;
+                break;
+            }
+            case ROOM_STAIRS:
+                SpawnGroup(i, 2 + G.floor / 2);
+                break;
+            case ROOM_SECRET:
+                PickupSpawn(PK_GOLD_CHEST, center, 0);
+                for (int k = 0; k < 6; k++) PickupSpawn(PK_GOLD, WorldRandomFloorInRoom(i, 0), RandI(2, 5));
+                r->cleared = true;
+                break;
+            case ROOM_BOSS:
+            {
+                int idx = EnemySpawn(E_BOSS, center, i, false);
+                if (idx >= 0) G.enemies[idx].spawnT = 0;
+                break;
+            }
+        }
+        if (EnemiesAliveInRoom(i) == 0) r->cleared = true;
+    }
+
+    // autel de sacrifice dans une salle de combat (risque / récompense)
+    if (G.floor >= 2 && Chance(0.45f))
+    {
+        for (int tries = 0; tries < 40; tries++)
+        {
+            int ri = RandI(0, w->roomCount - 1);
+            Room *r = &w->rooms[ri];
+            if (r->type != ROOM_COMBAT) continue;
+            int tx = r->x + r->w / 2, ty = r->y + r->h / 2;
+            if (w->tiles[ty][tx] != T_FLOOR) continue;
+            PickupSpawn(PK_ALTAR, TileCenter(tx, ty), 0);
             break;
         }
     }
+
+    // chauves-souris errantes dans les couloirs
+    if (G.floor >= 2)
+    {
+        int n = 1 + G.floor / 3;
+        Room *rs = &w->rooms[w->startRoom];
+        Vector2 sc = TileCenter(rs->x + rs->w / 2, rs->y + rs->h / 2);
+        for (int k = 0, tries = 0; k < n && tries < 400; tries++)
+        {
+            int tx = RandI(1, MAP_W - 2), ty = RandI(1, MAP_H - 2);
+            if (w->tiles[ty][tx] != T_FLOOR || w->roomId[ty][tx] >= 0) continue;
+            Vector2 p = TileCenter(tx, ty);
+            if (Vector2Distance(p, sc) < 20 * TILE) continue;
+            int idx = EnemySpawn(E_BAT, p, -1, false);
+            if (idx >= 0) G.enemies[idx].spawnT = 0;
+            k++;
+        }
+    }
 }
 
-void GameInit(Board *board)
+static void LoadFloor(void)
 {
-    
-    srand(time(NULL));
-    for (int y = 0; y < BOARD_ROWS; y++)
-    {
-        for (int x = 0; x < BOARD_COLS; x++)
-        {
-            Tile *t = &board->tiles[y][x]; //récupère la tuile actuelle
-            TileClear(t);
+    World *w = &G.world;
+    WorldGenerate(w, G.floor);
+    EnemiesClear();
+    CombatClear();
+    PickupsClear();
+    FxClear();
+    G.activeRoom = -1;
+    G.bossIndex = -1;
+    G.deathT = 0;
+    G.pendingVictory = 0;
 
-            if (maze[y][x] == 1) // si la case est un mur
-            {
-                TilePush(t, 1);
-            }
-            else if (maze[y][x] == 0) //si la case est un sol
-            {
-                TilePush(t, 0);
-            }
-        }
-    }
+    Room *rs = &w->rooms[w->startRoom];
+    G.player.pos = TileCenter(rs->x + rs->w / 2, rs->y + rs->h / 2);
+    G.player.keys = 0;
+    G.player.dashT = 0;
+    G.player.atkTimer = 0;
+    G.player.invuln = 1.0f;
+    G.cam.target = G.player.pos;
+    G.lastPlayerTX = G.lastPlayerTY = -1;
+    G.fovDirty = true;
+    PopulateFloor();
+    WorldComputeFOV();
+    WorldComputeFlow();
+    G.fovDirty = false;
 
-    gPlayer.x = 1; // départ en (1,1)
-    gPlayer.y = 1;
-    gPlayer.pv = 3;
-    gPlayer.textureIndex = 2; // correspond à la texture knight
-
-    // spawn aléatoire de l'ennemi
-    int xrand, yrand;
-
-    for (int i = 0; i < MAX_ENEMIES; i++)   // boucle for qui va boucler sur un tableau d'ennemi
-    {
-        gEnemies[i].textureIndex = 3;
-        gEnemies[i].lastMoveTime = 0;
-        gEnemies[i].moveDelay = 0.3f;
-
-        do {
-            xrand = rand() % BOARD_COLS;
-            yrand = rand() % BOARD_ROWS;
-        } while (
-            TileContains(&board->tiles[yrand][xrand], 1) || // évite mur
-            TileContains(&board->tiles[yrand][xrand], 2) || // évite joueur
-            TileContains(&board->tiles[yrand][xrand], 3)    // évite ennemi
-        );
-
-        gEnemies[i].x = xrand;
-        gEnemies[i].y = yrand;
-        TilePush(&board->tiles[yrand][xrand], 3);
-    }
-
-
-    //spawn aléatoire de power-ups  
-    for (int i = 0; i < 6; i++)
-    {
-        do {
-            xrand = rand() % BOARD_COLS; // colonne aléatoire
-            yrand = rand() % BOARD_ROWS; // ligne aléatoire
-        } while (
-            TileContains(&board->tiles[yrand][xrand], 1) || // mur
-            TileContains(&board->tiles[yrand][xrand], 2) || // joueur
-            TileContains(&board->tiles[yrand][xrand], 3) || // ennemi
-            TileContains(&board->tiles[yrand][xrand], 5)    // trophée
-        );
-        gPowerUp.textureIndex = rand() % 3 + 6;  //random 6-8
-        
-        TilePush(&board->tiles[yrand][xrand], gPowerUp.textureIndex); // ajoute le power-up
-        
-    }
-
-    // spawn aléatoire de pièges
-    for (int i = 0; i < 6; i++)
-    {
-        do {
-            xrand = rand() % BOARD_COLS; // colonne aléatoire
-            yrand = rand() % BOARD_ROWS; // ligne aléatoire
-        } while (
-            TileContains(&board->tiles[yrand][xrand], 1) || // mur
-            TileContains(&board->tiles[yrand][xrand], 2) || // joueur
-            TileContains(&board->tiles[yrand][xrand], 3) || // ennemi
-            TileContains(&board->tiles[yrand][xrand], 5) || // trophée
-            TileContains(&board->tiles[yrand][xrand], 6) || 
-            TileContains(&board->tiles[yrand][xrand], 7) ||  
-            TileContains(&board->tiles[yrand][xrand], 8)    //pour pas mettre le piège là ou ya un power up 
-        );
-
-        gPiège.textureIndex = rand() % 2 + 11;  //random 11 à 12
-        
-        TilePush(&board->tiles[yrand][xrand], gPiège.textureIndex); // ajoute le piège
-        
-    }
-
-
-    // Spawn trophée dans les bordures uniquement sur les cases = 0
-    int tx, ty;
-
-    do {
-        // Choisir aléatoirement une bordure
-        int side = rand() % 4;
-
-        switch (side) {
-            case 0:  // bord haut
-                ty = 0;
-                tx = rand() % BOARD_COLS;   // colonne aléatoire de 0 à BOARD_COLS-1
-                break;
-
-            case 1:  // bord bas
-                ty = BOARD_ROWS - 1;    // dernière ligne
-                tx = rand() % BOARD_COLS;   // colonne aléatoire de 0 à BOARD_COLS-1
-                break;
-
-            case 2:  // bord gauche
-                tx = 0;
-                ty = rand() % BOARD_ROWS;   // ligne aléatoire de 0 à BOARD_ROWS-1
-                break;
-
-            case 3:  // bord droite
-                tx = BOARD_COLS - 1;    // dernière colonne
-                ty = rand() % BOARD_ROWS;   // ligne aléatoire de 0 à BOARD_ROWS-1
-                break;
-        }
-    } while (maze[ty][tx] != 0);  // continue jusqu’à trouver une case sol
-
-    // Place le trophée
-    gTrophe.x = tx;
-    gTrophe.y = ty;
-    gTrophe.victoire = 0;
-    gTrophe.textureIndex = 5;
-    TilePush(&board->tiles[ty][tx], 5);
-
-    startTime = GetTime();  // initialise le temps de début du jeu
-
-    gTrophe.victoire = 0;
-
+    bool boss = (G.floor % BOSS_EVERY) == 0;
+    GameBanner(TextFormat("ETAGE %d", G.floor), BiomeName(w->biome));
+    if (boss) GameMessage("Un grondement sourd fait trembler les murs...", (Color){ 255, 120, 90, 255 });
+    else if (G.floor == 1) GameMessage("Trouve la cle (elite au crane dore) puis l'escalier.", (Color){ 230, 230, 255, 255 });
+    MusicSwitch(&A.musicGame);
 }
 
-
-// IA ennemi basique : se rapproche du joueur en ligne droite
-void UpdateEnemy(Board *board, Enemy *e, const Player *p)
+// ----------------------------------------------------------------------------
+// Événements de jeu
+// ----------------------------------------------------------------------------
+void GameStartRun(void)
 {
-    int dx = p->x - e->x;   //combien de cases le joueur est à droite ou à gauche de l'ennemi -> flèche = pointeur d'adresse
-    int dy = p->y - e->y;   //combien de cases le joueur est est au-dessus ou en-dessous de l'ennemi
-
-    int oldX = e->x;   // <-- Sauvegarde de l’ancienne position
-    int oldY = e->y;
-
-    // prochaine case tentée par l'ennemi
-    int tryX = e->x + (dx > 0 ? 1 : (dx < 0 ? -1 : 0)); // ? = if très court == si dx=>0 alors +1 sinon si dx<0 alors -1 sinon 0
-    int tryY = e->y + (dy > 0 ? 1 : (dy < 0 ? -1 : 0));
-
-    bool moved = false; // indique si l’ennemi a bougé -> utilisé pour mettre à jour l'affichage de l'ennemi sur le board
-
-    // priorité axe X 
-    // si la distance horizontale est plus grande que la distance verticale alors on essaye de bouger sur X en premier
-    if (abs(dx) >= abs(dy)) 
-    {
-        if (!TileContains(&board->tiles[e->y][tryX], 1))    // si la tuile n'est pas un mur
-        {
-            e->x = tryX;    // on bouge l'ennemi
-            moved = true;   // on indique qu'il a bougé
-        }
-        else if (!TileContains(&board->tiles[tryY][e->x], 1))
-        {
-            e->y = tryY;
-            moved = true;
-        }
-    }
-    else    // priorité axe Y
-    {
-        if (!TileContains(&board->tiles[tryY][e->x], 1))
-        {
-            e->y = tryY;
-            moved = true;
-        }
-        else if (!TileContains(&board->tiles[e->y][tryX], 1))
-        {
-            e->x = tryX;
-            moved = true;
-        }
-    }
-
-    if (moved)  // si l’ennemi a bougé, on met à jour le board en effaçant l’ancienne tuile ennemi et en ajoutant la nouvelle position
-    {
-        // efface l'ancien emplacement (méthode de réécriture pour enlever un élément)
-        Tile *oldTile = &board->tiles[oldY][oldX];
-        int new_layer_count = 0;
-        for (int i = 0; i < oldTile->layerCount; i++)
-        {
-            if (oldTile->layers[i] != e->textureIndex) // On ne copie que ce qui n'est PAS l'ennemi
-            {
-                oldTile->layers[new_layer_count++] = oldTile->layers[i];    // réécrit la couche à la nouvelle position
-            }
-        }
-
-        // mise à jour du nombre de couches = nouvelles couches après suppression de l'ennemi
-        // comme dire "j'ai 3 couches, j'en ai enlevé une, j'en ai plus que 2 maintenant"
-        oldTile->layerCount = new_layer_count; 
-
-        // ajoute la nouvelle position
-        TilePush(&board->tiles[e->y][e->x], e->textureIndex);
-    }
-
+    PlayerReset(&G.player);
+    G.floor = 1;
+    G.runTime = 0;
+    G.kills = 0;
+    G.goldTotal = 0;
+    G.bossKills = 0;
+    G.won = false;
+    G.endless = false;
+    G.newRecord = false;
+    G.pendingLevelUps = 0;
+    G.time = 0;
+    G.hitstop = 0;
+    G.shake = 0;
+    G.world.fullbright = false;
+    LoadFloor();
+    G.state = ST_PLAYING;
+    G.stateT = 0;
+    G.fade = 1.0f;
+    G.fadeAction = 0;
 }
 
-static bool gameOver = false; //var pour delai mort
-
-void GameUpdate(Board *board, float dt)
+void GameNextFloor(void)
 {
+    if (G.fadeAction != 0) return;
+    G.fadeAction = 1;
+    PlaySfx(SFX_TP, 1.0f, 0);
+}
 
-    gTimer = GetTime() - startTime; // met à jour le timer
-    
-    if (!IsSoundPlaying(gEnemyMusic)) { // si la musique ne se joue pas
-        PlaySound(gEnemyMusic); // Redémarre dès qu’il s’arrête pour faire une boucle
+void GameOnEnemyKilled(int idx)
+{
+    Enemy *e = &G.enemies[idx];
+    Player *pl = &G.player;
+    G.kills++;
+
+    static const int XP[E_TYPE_COUNT] = { [E_SKELETON] = 3, [E_ARCHER] = 4, [E_BAT] = 2, [E_SLIME] = 3, [E_SLIME_SMALL] = 1,
+                                          [E_BRUTE] = 9, [E_MAGE] = 7, [E_BOSS] = 0 };
+    int xp = XP[e->type];
+    if (e->elite) xp *= 3;
+    if (e->summoned) xp = 1;
+    while (xp > 0)
+    {
+        int v = xp >= 5 ? 5 : xp;
+        PickupBurst(PK_XP, e->pos, v);
+        xp -= v;
     }
 
-    // ajuster volume selon distance :
-    float dist = DistancePlayerEnemy(); //fonction qui renvoie la distance en tuile joueur/ennemi
-    float maxDist = 15.0f; // distance max
-
-    float volume = 1.0f - (dist / maxDist);
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
-
-    SetSoundVolume(gEnemyMusic, volume);
-
-    static float lastMoveTime = 0.0f;
-    
-    static float gameOverTime = 0.0f;
-
-    static float HitTime = 0.0f;
-
-    if (gameOver)
+    if (!e->summoned)
     {
-        if (GetTime() - gameOverTime >= 2.5f)
-        {
-            GameInit(board);
-            gPlayer.pv = 3;
-            gameOver = false;
-            visionRadius = 1;
-            moveDelay = 0.15f;
-            nbVictoires = 0;
-            nbDeath += 1;
-        }
-        return;
+        if (Chance(0.4f)) PickupBurst(PK_GOLD, e->pos, RandI(1, 2) + G.floor / 3);
+        if (Chance(0.05f)) PickupBurst(PK_HEART, e->pos, 2);
+        if (Chance(0.03f)) PickupBurst(PK_BOMB, e->pos, 1);
     }
-
-    static bool Victory = false;
-    static float VictoryTime = 0.0f;
-
-    if (Victory)
+    if (e->elite)
     {
-        // Après 2.5s, réinitialiser le jeu
-        if (GetTime() - VictoryTime >= 2.5f) 
+        for (int k = 0; k < 5; k++) PickupBurst(PK_GOLD, e->pos, RandI(2, 4));
+        if (e->roomId == G.world.eliteRoom && !G.world.stairsOpen)
         {
-            GameInit(board);
-            Victory = false;
-        }
-        return; // pendant le Game Over, pas de déplacement
-    }
-
-    double now = GetTime();
-
-    // déplacement de l'ennemi
-    for (int i = 0; i < MAX_ENEMIES; i++)
-    {
-        if (now - gEnemies[i].lastMoveTime >= gEnemies[i].moveDelay)    // si le délai de mouvement est écoulé
-        {
-            UpdateEnemy(board, &gEnemies[i], &gPlayer); // met à jour la position de l'ennemi
-            gEnemies[i].lastMoveTime = now; // met à jour le temps du dernier mouvement
+            Pickup *key = PickupSpawn(PK_KEY, e->pos, 1);
+            if (key) { key->vz = 160; key->z = 1; key->noMagnet = 0.6f; }
+            GameBanner("CLE OBTENUE", "L'escalier t'attend");
         }
     }
+    if (pl->vampChance > 0 && Chance(pl->vampChance)) PlayerHeal(1);
 
-
-    // déplacement du joueur
-    int nextX = gPlayer.x;
-    int nextY = gPlayer.y;
-
-    if (now - lastMoveTime >= moveDelay)
-    {
-        if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) { nextX++; lastMoveTime = now; gPlayer.textureIndex = 2; }
-        else if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) { nextX--; lastMoveTime = now; gPlayer.textureIndex = 10; }
-        else if (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP)) { nextY--; lastMoveTime = now; gPlayer.textureIndex = 2; }
-        else if (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN)) { nextY++; lastMoveTime = now; gPlayer.textureIndex = 2; }
-    }
-
-    // Moyen d'augmenter/réduire le rayon de vision pour le débuggage
-    if (IsKeyPressed(KEY_F))
-    {
-        visionRadius += 40;
-    }
-    
-    if (IsKeyPressed(KEY_G))
-    {
-        visionRadius -= 40;
-    }    
-
-    // Empêche de sortir du board
-    if (nextX < 0 || nextX >= BOARD_COLS || nextY < 0 || nextY >= BOARD_ROWS)
-    {
-        return; // on refuse le mouvement
-    }   
-
-    // collisions joueur
-    Tile *target = &board->tiles[nextY][nextX];
-
-    if (TileContains(target, 1)) // mur
-        return;
-
-    if (TileContains(target, 3)) // si joueur et ennemi sur la même case -> le joueur perd un PV
-    {
-        if (GetTime() - HitTime >= 2.5f) //delai pour un cooldown sur la perte de PV
-        {
-            gPlayer.pv--;
-            PlaySound(gHitSound);
-            HitTime = GetTime();
-            gPlayer.textureIndex = 9;
-        }
-
-        if (gPlayer.pv <= 0)
-        {
-            PlaySound(gDeathSound);
-            gameOver = true;
-            gameOverTime = GetTime();
-        }
-        return;
-    }
-
-    if (TileContains(target, 5)) // trophée
-    {
-        gTrophe.victoire += 1;
-        PlaySound(gVictoryMusic);
-        UpdateRecords(gTimer); // met à jour le tableau des records
-        gPlayer.x = 1;
-        gPlayer.y = 1;
-        nbVictoires += 1;
-        Victory = true;
-        VictoryTime = GetTime();
-
-        // si le nombre de victoires est un multiple de 3, augmenter de +1 le nombre d'ennemis
-        if (nbVictoires % 3 == 0)
-        {
-            if (MAX_ENEMIES <= 6)
+    // les invocations meurent avec leur maître
+    if (e->type == E_MAGE || e->type == E_BOSS)
+        for (int i = 0; i < MAX_ENEMIES; i++)
+            if (G.enemies[i].active && G.enemies[i].summoner == idx)
             {
-                MAX_ENEMIES += 1; // augmente le nombre max d'ennemis à chaque victoire
+                G.enemies[i].summoner = -1;
+                EnemyDamage(i, 9999, (Vector2){ 0 }, 0, false);
+            }
+
+    if (e->type == E_BOSS) GameOnBossKilled();
+}
+
+void GameOnRoomCleared(int roomId)
+{
+    Room *r = &G.world.rooms[roomId];
+    PlaySfx(SFX_DOOR, 1.0f, 0);
+    FxShake(3);
+    Vector2 c = TileCenter(r->x + r->w / 2, r->y + r->h / 2);
+    if (r->type == ROOM_COMBAT || r->type == ROOM_STAIRS)
+    {
+        if (Chance(0.45f)) DropLoot(c, 1.0f);
+        GameMessage("Salle nettoyee !", (Color){ 160, 255, 160, 255 });
+    }
+}
+
+void GameOnBossKilled(void)
+{
+    World *w = &G.world;
+    Enemy *b = &G.enemies[G.bossIndex];
+    G.bossKills++;
+    G.bossIndex = -1;
+    FxShake(14);
+    FxHitstop(0.4f);
+    PlaySfx(SFX_JINGLE, 1.0f, 0);
+    for (int k = 0; k < 4; k++) FxBurst(b->pos, 40, 300, 1.4f, 5, (Color){ 255, 200 - k * 40, 60, 255 }, FX_SQUARE);
+    FxSpawn(b->pos, (Vector2){ 0 }, 0.8f, 200, (Color){ 255, 230, 180, 255 }, FX_RING);
+    for (int k = 0; k < 25; k++) PickupBurst(PK_GOLD, b->pos, RandI(3, 6));
+    PickupBurst(PK_HEART_CONTAINER, b->pos, 1);
+    PickupBurst(PK_HEART, b->pos, 2);
+    PickupBurst(PK_HEART, b->pos, 2);
+    G.pendingLevelUps++;
+
+    Room *r = &w->rooms[w->bossRoom];
+    w->stairsX = r->x + r->w / 2;
+    w->stairsY = r->y + r->h / 2 + 3;
+    WorldSetTile(w->stairsX, w->stairsY, T_STAIRS);
+    w->stairsOpen = true;
+    MusicSwitch(&A.musicGame);
+    GameBanner("ROI SQUELETTE VAINCU", "L'escalier vers les profondeurs s'ouvre");
+    if (G.floor == FINAL_FLOOR && !G.endless)
+    {
+        G.won = true;
+        G.pendingVictory = 4.0f;
+    }
+}
+
+void GameOnPlayerDeath(void)
+{
+    G.deathT = 1.6f;
+    PlaySfx(SFX_GAMEOVER, 1.0f, 0);
+    FxBurst(G.player.pos, 50, 200, 1.2f, 4, (Color){ 200, 20, 30, 255 }, FX_SQUARE);
+}
+
+// ----------------------------------------------------------------------------
+// Améliorations
+// ----------------------------------------------------------------------------
+void GameOfferUpgrades(void)
+{
+    int avail[UP_COUNT], n = 0;
+    for (int i = 0; i < UP_COUNT; i++)
+        if (G.player.stacks[i] < UPGRADES[i].maxStacks) avail[n++] = i;
+    // mélange
+    for (int i = n - 1; i > 0; i--) { int j = RandI(0, i); int t = avail[i]; avail[i] = avail[j]; avail[j] = t; }
+    G.choiceCount = n < 3 ? n : 3;
+    for (int i = 0; i < G.choiceCount; i++) G.choices[i] = avail[i];
+    if (G.choiceCount == 0)
+    {
+        // tout est au max : simple soin + or
+        G.pendingLevelUps = 0;
+        PlayerHeal(4);
+        G.player.gold += 25;
+        return;
+    }
+    G.state = ST_LEVELUP;
+    G.stateT = 0;
+    G.menuSel = 0;
+}
+
+void GameRequestLevelUp(void) { G.pendingLevelUps++; }
+
+static void ChooseUpgrade(int i)
+{
+    if (i < 0 || i >= G.choiceCount) return;
+    PlayerApplyUpgrade((UpgradeId)G.choices[i]);
+    PlaySfx(SFX_CONFIRM, 1.0f, 0);
+    FxText(G.player.pos, UPGRADES[G.choices[i]].name, UPGRADES[G.choices[i]].color, 18);
+    G.pendingLevelUps--;
+    G.state = ST_PLAYING;
+    G.stateT = 0;
+}
+
+// ----------------------------------------------------------------------------
+// Écran titre : un donjon généré défile en fond
+// ----------------------------------------------------------------------------
+static void SetupTitle(void)
+{
+    G.floor = 1 + RandI(0, 5) * 2;
+    if (G.floor % BOSS_EVERY == 0) G.floor++;
+    WorldGenerate(&G.world, G.floor);
+    G.world.fullbright = true;
+    memset(G.world.explored, 1, sizeof(G.world.explored));
+    memset(G.world.visible, 1, sizeof(G.world.visible));
+    EnemiesClear();
+    CombatClear();
+    PickupsClear();
+    FxClear();
+    // quelques squelettes pour l'ambiance
+    for (int i = 0; i < G.world.roomCount; i++)
+    {
+        Room *r = &G.world.rooms[i];
+        if (r->type == ROOM_COMBAT && Chance(0.6f))
+            for (int k = 0; k < 2; k++)
+            {
+                int idx = EnemySpawn(Chance(0.3f) ? E_SLIME : E_SKELETON, WorldRandomFloorInRoom(i, 1), i, false);
+                if (idx >= 0) G.enemies[idx].spawnT = 0;
+            }
+    }
+    G.state = ST_TITLE;
+    G.stateT = 0;
+    G.menuSel = 0;
+    G.titleT = RandF(0, 100);
+    {
+        Room *r0 = &G.world.rooms[RandI(0, G.world.roomCount - 1)];
+        G.cam.target = TileCenter(r0->x + r0->w / 2, r0->y + r0->h / 2);
+    }
+    MusicSwitch(&A.musicMenu);
+}
+
+void GameBoot(void)
+{
+    memset(&G, 0, sizeof(G));
+    G.cam.zoom = 1.0f;
+    G.cam.offset = (Vector2){ VIEW_W / 2.0f, VIEW_H / 2.0f };
+    G.bossIndex = -1;
+    G.activeRoom = -1;
+    G.screenScale = 2;
+    PlayerReset(&G.player);
+    ScoresLoad();
+    SetupTitle();
+}
+
+// ----------------------------------------------------------------------------
+// Logique des salles
+// ----------------------------------------------------------------------------
+static void BossIntro(void)
+{
+    MusicSwitch(&A.musicBoss);
+    PlaySfx(SFX_ROAR, 1.0f, 0);
+    FxShake(10);
+    GameBanner("LE ROI SQUELETTE", "Seigneur des profondeurs");
+}
+
+static void UpdateRooms(float dt)
+{
+    World *w = &G.world;
+    Player *p = &G.player;
+    if (p->hp <= 0) return;
+
+    if (G.activeRoom < 0)
+    {
+        int r = WorldRoomAt(p->pos);
+        if (r >= 0)
+        {
+            Room *room = &w->rooms[r];
+            if (!room->visited)
+            {
+                room->visited = true;
+                if (room->type == ROOM_SHOP) GameMessage("Une boutique ! Depense ton or.", (Color){ 255, 220, 120, 255 });
+                if (room->type == ROOM_SECRET) GameMessage("Salle secrete !", (Color){ 255, 220, 120, 255 });
+                if (room->type == ROOM_TREASURE) GameMessage("Une relique repose ici...", (Color){ 255, 220, 120, 255 });
+            }
+            if (!room->cleared && !room->noLock && WorldInsideRoom(r, p->pos, p->radius + 6) && EnemiesAliveInRoom(r) > 0)
+            {
+                WorldLockRoom(r);
+                G.activeRoom = r;
+                PlaySfx(SFX_DOOR, 1.0f, 0);
+                FxShake(4);
+                p->invuln = fmaxf(p->invuln, 0.6f);
+                for (int i = 0; i < MAX_ENEMIES; i++)
+                    if (G.enemies[i].active && G.enemies[i].roomId == r) G.enemies[i].awake = true;
+                if (room->type == ROOM_BOSS) BossIntro();
             }
         }
-        
+    }
+    else if (EnemiesAliveInRoom(G.activeRoom) == 0 && w->rooms[G.activeRoom].waves > 0)
+    {
+        Room *room = &w->rooms[G.activeRoom];
+        room->waves--;
+        SpawnWave(G.activeRoom, 2 + (room->w * room->h) / 40 + G.floor / 2);
+        PlaySfx(SFX_ROAR, 0.5f, 0.2f);
+        FxShake(5);
+        GameMessage(room->waves > 0 ? "Embuscade ! Encore une vague..." : "Embuscade ! Derniere vague !", (Color){ 255, 120, 100, 255 });
+    }
+    else if (EnemiesAliveInRoom(G.activeRoom) == 0)
+    {
+        int r = G.activeRoom;
+        WorldUnlockRoom(r);
+        w->rooms[r].cleared = true;
+        G.activeRoom = -1;
+        GameOnRoomCleared(r);
+    }
+
+    // salles sans grille : nettoyées quand plus aucun ennemi
+    G.roomCheckT -= dt;
+    if (G.roomCheckT <= 0)
+    {
+        G.roomCheckT = 0.5f;
+        for (int i = 0; i < w->roomCount; i++)
+            if (!w->rooms[i].cleared && !w->rooms[i].locked && EnemiesAliveInRoom(i) == 0) w->rooms[i].cleared = true;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Caméra
+// ----------------------------------------------------------------------------
+static void UpdateGameCamera(float dt)
+{
+    Player *p = &G.player;
+    Vector2 look = Vector2Scale(p->aim, 22);
+    Vector2 target = Vector2Add(p->pos, look);
+    G.cam.target = Vector2Lerp(G.cam.target, target, fminf(1.0f, dt * 7.0f));
+    float hw = VIEW_W / 2.0f, hh = VIEW_H / 2.0f;
+    G.cam.target.x = Clamp(G.cam.target.x, hw, MAP_W * TILE - hw);
+    G.cam.target.y = Clamp(G.cam.target.y, hh, MAP_H * TILE - hh);
+}
+
+// ----------------------------------------------------------------------------
+// Mise à jour principale
+// ----------------------------------------------------------------------------
+static void UpdatePlaying(float dt)
+{
+    Player *p = &G.player;
+
+    if ((IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P) || (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_MIDDLE_RIGHT))) && G.deathT <= 0)
+    {
+        G.state = ST_PAUSED;
+        G.stateT = 0;
+        G.menuSel = 0;
+        PlaySfx(SFX_SELECT, 1.0f, 0);
         return;
     }
-    if (TileContains(target,6)) // power up vitesse
-    {
-        moveDelay *= 0.95f;
-        PlaySound(gFlash);
-        TilePop(target);
-    }
-    if (TileContains(target,7)) // power up vision
-    {
-        visionRadius += 1;
-        PlaySound(gVision);
-        TilePop(target);
-    }
-    if (TileContains(target,8)) // power up vie
-    {
-        gPlayer.pv+=1;
-        PlaySound(gHeart);
-        TilePop(target);
-    }
-    if (TileContains(target,11)) // piège pique
-    {
-        gPlayer.pv-= 1;
-        PlaySound(gPiegeSound);
-        TilePop(target);
+    G.showMap = G.botMap || IsKeyDown(KEY_TAB) || (IsGamepadAvailable(0) && IsGamepadButtonDown(0, GAMEPAD_BUTTON_MIDDLE_LEFT));
 
-        if (gPlayer.pv <= 0)
+    float sdt = dt;
+    if (G.deathT > 0)
+    {
+        G.deathT -= dt;
+        sdt = dt * 0.3f;
+        if (G.deathT <= 0)
         {
-            PlaySound(gDeathSound);
-            gameOver = true;
-            gameOverTime = GetTime(); // démarre le délai
+            RecordScore();
+            G.state = ST_GAMEOVER;
+            G.stateT = 0;
+            G.menuSel = 0;
+            return;
+        }
+    }
+    if (G.hitstop > 0) { G.hitstop -= dt; sdt = 0; }
+    if (G.fadeAction != 0) sdt = 0;
+
+    if (sdt > 0)
+    {
+        G.time += sdt;
+        if (p->hp > 0) { G.runTime += sdt; PlayerUpdate(sdt); }
+
+        int tx = ToTile(p->pos.x), ty = ToTile(p->pos.y);
+        if (tx != G.lastPlayerTX || ty != G.lastPlayerTY)
+        {
+            G.lastPlayerTX = tx;
+            G.lastPlayerTY = ty;
+            G.fovDirty = true;
+        }
+        G.flowTimer -= sdt;
+        if (G.flowTimer <= 0) { G.flowTimer = 0.5f; G.fovDirty = true; }
+
+        EnemiesUpdate(sdt);
+        ProjUpdate(sdt);
+        BombsUpdate(sdt);
+        PickupsUpdate(sdt);
+        UpdateRooms(sdt);
+    }
+    if (G.fovDirty)
+    {
+        WorldComputeFOV();
+        WorldComputeFlow();
+        G.fovDirty = false;
+    }
+    WorldUpdateLight(dt);
+    FxUpdate(sdt > 0 ? sdt : dt * 0.1f);
+    UpdateGameCamera(dt);
+
+    if (G.pendingVictory > 0)
+    {
+        G.pendingVictory -= dt;
+        if (G.pendingVictory <= 0)
+        {
+            G.state = ST_VICTORY;
+            G.stateT = 0;
+            G.menuSel = 0;
+            G.score = ComputeScore();
             return;
         }
     }
 
-    gPlayer.x = nextX;
-    gPlayer.y = nextY;
-
-    if (TileContains(target,12)) // piège tp
-    {
-        gPlayer.x=1;
-        gPlayer.y=1;
-        PlaySound(gTpSound);
-        TilePop(target);
-    }
-
-    // ajuste la vitesse des ennemis en fonction du nombre de victoires
-    float delay = ENEMY_BASE_DELAY / (1.0f + nbVictoires * 0.3f); //pas de courbe linéaire
-
-    if (delay < ENEMY_MIN_DELAY)
-    {    // limite la vitesse max à en dessous de 0.1f
-        delay = ENEMY_MIN_DELAY;    // ça ne peut pas aller plus vite que ça
-    }
-    for (int i = 0; i < MAX_ENEMIES; i++)
-    {
-        gEnemies[i].moveDelay = delay;
-    }    
+    if (G.pendingLevelUps > 0 && G.deathT <= 0 && G.fadeAction == 0 && G.hitstop <= 0 && p->hp > 0 && G.pendingVictory <= 0)
+        GameOfferUpgrades();
 }
 
-
-void GameDraw(const Board *board) // dessine le board
+static void UpdateFade(float dt)
 {
-    for (int y = 0; y < BOARD_ROWS; y++)
+    if (G.fadeAction != 0)
     {
-        for (int x = 0; x < BOARD_COLS; x++)
+        G.fade = fminf(1.0f, G.fade + dt * 2.5f);
+        if (G.fade >= 1.0f)
         {
-            const Tile *t = &board->tiles[y][x];
-
-            DrawRectangle(
-                x * TILE_SIZE,
-                y * TILE_SIZE,
-                TILE_SIZE,
-                TILE_SIZE,
-                LIGHTGRAY);
-
-            for (int i = 0; i < t->layerCount; i++)
+            if (G.fadeAction == 1)
             {
-                int idx = t->layers[i];
-                if (idx >= 0 && idx < gTileTextureCount)
-                {
-                    DrawTexture(gTileTextures[idx], x * TILE_SIZE, y * TILE_SIZE, WHITE);
-                }
+                G.floor++;
+                LoadFloor();
             }
-
-            // On calcule la distance simple (en cases)
-            int dx = abs(x - gPlayer.x);    // Combien la case est à droite ou à gauche du joueur (axe x)
-            int dy = abs(y - gPlayer.y);    // Combien la case est au-dessus ou en-dessous du joueur (axe y)
-
-            // Si dx ou dy dépasse le rayon de vision, on dessine un rectangle noir par-dessus
-            if (dx > visionRadius || dy > visionRadius)
-            {
-                DrawRectangle(
-                    x * TILE_SIZE,
-                    y * TILE_SIZE,
-                    TILE_SIZE,
-                    TILE_SIZE,
-                    BLACK);   // totalement opaque
-            }
+            G.fadeAction = 0;
         }
     }
+    else G.fade = fmaxf(0.0f, G.fade - dt * 1.8f);
+}
 
-    // Dessine le joueur
-    DrawTexture(gTileTextures[gPlayer.textureIndex], gPlayer.x * TILE_SIZE, gPlayer.y * TILE_SIZE, WHITE);
+void GameUpdate(float dt)
+{
+    G.realTime += dt;
+    G.stateT += dt;
+    G.bannerT = fmaxf(0, G.bannerT - dt);
+    G.msgT = fmaxf(0, G.msgT - dt);
+    MusicUpdate();
 
-    // Affiche Game Over si nécessaire
-    if (gPlayer.pv <= 0)
+    if (IsKeyPressed(KEY_F2)) G.musicMuted = !G.musicMuted;
+    if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+
+    switch (G.state)
     {
-        DrawText("GAME OVER", 300, 300, 80, RED);
-        gameOver = true;
+        case ST_TITLE:
+        {
+            G.titleT += dt;
+            G.time += dt;
+            // la caméra voyage lentement de salle en salle
+            static int titleRoom = 0;
+            static float titleNext = 0;
+            titleNext -= dt;
+            if (titleNext <= 0 && G.world.roomCount > 0)
+            {
+                titleNext = 6.0f;
+                titleRoom = RandI(0, G.world.roomCount - 1);
+            }
+            Room *tr = &G.world.rooms[titleRoom];
+            Vector2 target = TileCenter(tr->x + tr->w / 2, tr->y + tr->h / 2);
+            Vector2 delta = Vector2Subtract(target, G.cam.target);
+            float dl = Vector2Length(delta);
+            if (dl > 1) G.cam.target = Vector2Add(G.cam.target, Vector2Scale(delta, fminf(1.0f, 70.0f * dt / dl)));
+            G.player.pos = G.cam.target;
+            WorldUpdateLight(dt);
+            FxUpdate(dt);
+            int pick = UIMenuInput(4, &G.menuSel, 0.56f);
+            if (pick == 0) { PlaySfx(SFX_CONFIRM, 1.0f, 0); GameStartRun(); }
+            else if (pick == 1) { PlaySfx(SFX_CONFIRM, 1.0f, 0); G.state = ST_SCORES; G.stateT = 0; }
+            else if (pick == 2) { PlaySfx(SFX_CONFIRM, 1.0f, 0); G.prevState = ST_TITLE; G.state = ST_HELP; G.stateT = 0; }
+            else if (pick == 3) G.quit = true;
+            break;
+        }
+        case ST_PLAYING:
+            UpdatePlaying(dt);
+            break;
+        case ST_PAUSED:
+        {
+            WorldUpdateLight(dt);
+            if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { G.state = ST_PLAYING; break; }
+            int pick = UIMenuInput(4, &G.menuSel, 0.45f);
+            if (pick == 0) G.state = ST_PLAYING;
+            else if (pick == 1) { PlaySfx(SFX_CONFIRM, 1.0f, 0); GameStartRun(); }
+            else if (pick == 2) { G.prevState = ST_PAUSED; G.state = ST_HELP; G.stateT = 0; }
+            else if (pick == 3) { RecordScore(); SetupTitle(); }
+            break;
+        }
+        case ST_LEVELUP:
+        {
+            WorldUpdateLight(dt);
+            FxUpdate(dt * 0.2f);
+            if (G.stateT < 0.35f) break;  // évite un clic accidentel
+            int n = G.choiceCount;
+            if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) { G.menuSel = (G.menuSel + n - 1) % n; PlaySfx(SFX_SELECT, 1, 0); }
+            if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) { G.menuSel = (G.menuSel + 1) % n; PlaySfx(SFX_SELECT, 1, 0); }
+            if (IsGamepadAvailable(0))
+            {
+                if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_LEFT)) { G.menuSel = (G.menuSel + n - 1) % n; PlaySfx(SFX_SELECT, 1, 0); }
+                if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT)) { G.menuSel = (G.menuSel + 1) % n; PlaySfx(SFX_SELECT, 1, 0); }
+                if (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) ChooseUpgrade(G.menuSel);
+            }
+            for (int i = 0; i < n; i++)
+            {
+                if (IsKeyPressed(KEY_ONE + i) || IsKeyPressed(KEY_KP_1 + i)) { ChooseUpgrade(i); return; }
+                Rectangle r = UICardRect(i, n);
+                if (UIMouseOverRect(r))
+                {
+                    if (GetMouseDelta().x != 0 || GetMouseDelta().y != 0) G.menuSel = i;
+                    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { ChooseUpgrade(i); return; }
+                }
+            }
+            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_E)) ChooseUpgrade(G.menuSel);
+            break;
+        }
+        case ST_GAMEOVER:
+        {
+            WorldUpdateLight(dt);
+            FxUpdate(dt);
+            if (G.stateT < 0.8f) break;
+            int pick = UIMenuInput(2, &G.menuSel, 0.74f);
+            if (pick == 0) { PlaySfx(SFX_CONFIRM, 1.0f, 0); GameStartRun(); }
+            else if (pick == 1) SetupTitle();
+            break;
+        }
+        case ST_VICTORY:
+        {
+            WorldUpdateLight(dt);
+            FxUpdate(dt);
+            if (Chance(dt * 6))
+            {
+                Vector2 p = Vector2Add(G.cam.target, (Vector2){ RandF(-300, 300), RandF(-160, 160) });
+                FxBurst(p, 30, 160, 1.0f, 3, ColorFromHSV(RandF(0, 360), 0.6f, 1.0f), FX_SPARK);
+            }
+            if (G.stateT < 1.0f) break;
+            int pick = UIMenuInput(2, &G.menuSel, 0.74f);
+            if (pick == 0)
+            {
+                G.endless = true;
+                G.state = ST_PLAYING;
+                GameMessage("Mode infini : les profondeurs n'ont pas de fin...", (Color){ 255, 150, 120, 255 });
+            }
+            else if (pick == 1) { RecordScore(); SetupTitle(); }
+            break;
+        }
+        case ST_SCORES:
+        case ST_HELP:
+            if (G.state == ST_TITLE || G.prevState == ST_TITLE || G.state == ST_SCORES)
+            {
+                G.titleT += dt;
+                G.time += dt;
+                WorldUpdateLight(dt);
+            }
+            if (G.stateT > 0.2f && (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) ||
+                                     IsMouseButtonPressed(MOUSE_BUTTON_LEFT) ||
+                                     (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))))
+            {
+                PlaySfx(SFX_SELECT, 1.0f, 0);
+                if (G.state == ST_HELP && G.prevState == ST_PAUSED) G.state = ST_PAUSED;
+                else { G.state = ST_TITLE; G.menuSel = 0; }
+                G.stateT = 0;
+            }
+            break;
     }
+    UpdateFade(dt);
+}
 
-    // Affiche Victoire si nécessaire
-    if (gTrophe.victoire==1)
+// ----------------------------------------------------------------------------
+// Rendu
+// ----------------------------------------------------------------------------
+void GameDrawWorld(void)
+{
+    ClearBackground(BiomeAmbient(G.world.biome));
+    Camera2D cam = G.cam;
+    cam.target.x = roundf(cam.target.x);
+    cam.target.y = roundf(cam.target.y);
+    if (G.shake > 0)
     {
-        DrawText("VICTOIRE", 300, 300, 80, YELLOW);
+        cam.offset.x += RandF(-G.shake, G.shake) * 0.5f;
+        cam.offset.y += RandF(-G.shake, G.shake) * 0.5f;
     }
+    Rectangle view = { cam.target.x - VIEW_W / 2.0f - 16, cam.target.y - VIEW_H / 2.0f - 16, VIEW_W + 32, VIEW_H + 32 };
 
-    // Affiche le timer
-    DrawText(TextFormat("Time : %.2f", gTimer), 170, 10, 20, GREEN);
-    
-    // Affiche le nombre de victoires
-    DrawText(TextFormat("Victoires : %d", nbVictoires), 295, 10, 20, YELLOW);
-
-    // Affiche les meilleurs scores
-    for (int i = 0; i < MAX_RECORDS; i++)
+    BeginMode2D(cam);
+    WorldDraw(view);
+    PickupsDraw();
+    BombsDraw();
+    bool showPlayer = G.state != ST_TITLE && G.state != ST_SCORES && !(G.state == ST_HELP && G.prevState == ST_TITLE);
+    if (showPlayer)
     {
-        DrawText(TextFormat("%d. %.2f s", i + 1, scoreBoard[i]), 950, 10 + i * 30, 20, WHITE);
+        EnemiesDraw(0);
+        PlayerDraw();
+        EnemiesDraw(1);
     }
+    else EnemiesDraw(-1);
+    FxDraw();
+    WorldDrawLighting(view);
+    WorldDrawOverlay(view);
+    ProjDraw();
+    FxDrawGlow();
+    EndMode2D();
+}
 
-    DrawText(TextFormat("Morts : %d", nbDeath), 440, 10, 20, RED);
-
+void GameDrawUI(void)
+{
+    switch (G.state)
+    {
+        case ST_TITLE: UIDrawTitle(); break;
+        case ST_SCORES: UIDrawScores(); break;
+        case ST_HELP:
+            if (G.prevState == ST_PAUSED) UIDrawHUD();
+            UIDrawHelp();
+            break;
+        case ST_PLAYING:
+            UIDrawHUD();
+            if (G.showMap) UIDrawMinimap(true);
+            break;
+        case ST_PAUSED: UIDrawHUD(); UIDrawPause(); break;
+        case ST_LEVELUP: UIDrawHUD(); UIDrawLevelUp(); break;
+        case ST_GAMEOVER: UIDrawGameOver(); break;
+        case ST_VICTORY: UIDrawVictory(); break;
+    }
+    if (G.fade > 0) DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade2(BLACK, G.fade));
+    static bool cursorHidden = false;
+    bool hide = (G.state == ST_PLAYING && !G.usingGamepad);
+    if (hide != cursorHidden)
+    {
+        if (hide) HideCursor(); else ShowCursor();
+        cursorHidden = hide;
+    }
+    if (G.state == ST_PLAYING && !G.usingGamepad) UIDrawCursor();
 }

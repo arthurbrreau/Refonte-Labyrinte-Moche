@@ -1,3 +1,77 @@
+# Knight Maze : La Descente — PADARMA Edition
+
+Roguelike d'action en vue de dessus, écrit en **C17** avec **raylib**.
+Descends dans un donjon généré aléatoirement, étage après étage, jusqu'au **Roi Squelette**.
+
+## Le jeu
+
+- **Donjons procéduraux** : chaque étage (100 × 72 tuiles) contient 13 à 21 salles reliées par des couloirs, avec boucles, salle secrète, boutique, salle au trésor, salle élite et escalier.
+- **4 biomes** : Cryptes oubliées, Sables engloutis, Abysses inondés, Antre du Roi (lave).
+- **Combat à l'épée** à la souris (ou à la manette), **dash** invincible, **bombes**, **potions**.
+- **Parade** : frappe une flèche ou un orbe pour le renvoyer.
+- **7 ennemis** : squelette, archer, chauve-souris, slime (se divise), brute (charge), nécromancien (invocations, orbes à tête chercheuse), et le **boss** en 2 phases.
+- **Élites** à aura dorée : ils gardent la **clé** de l'escalier.
+- **Salles verrouillées** : les grilles se ferment tant qu'il reste des ennemis. Certaines tendent des **embuscades** en plusieurs vagues.
+- **Progression** : expérience, montées de niveau, **15 améliorations** au choix (Lame spectrale, Vampirisme, Plume de phénix...).
+- **Boutique**, **coffres**, **reliques**, **autel de sacrifice**, murs fissurés à faire sauter, caisses et jarres destructibles.
+- **Pièges** : pics rythmés, portails de téléportation, lave.
+- **Lumière dynamique** : champ de vision, torches, brouillard de guerre, minimap et carte complète.
+- **Effets** : particules, tremblement d'écran, gel à l'impact, sons synthétisés à la volée.
+- **Records** sauvegardés dans `scores.txt`.
+- Vaincre le Roi Squelette (étage 5) donne la victoire, puis un **mode infini** facultatif.
+
+## Commandes
+
+| Action | Clavier / souris | Manette |
+| --- | --- | --- |
+| Se déplacer | ZQSD / WASD / flèches | Stick gauche |
+| Viser | Souris | Stick droit |
+| Attaquer | Clic gauche / J | X / RT |
+| Dash | Espace / Shift / Clic droit | A / LT |
+| Bombe | F / B / Clic molette | Y |
+| Potion | R / H | LB |
+| Interagir (coffre, boutique, escalier) | E / Entrée | B |
+| Carte | TAB | Select |
+| Pause | Échap / P | Start |
+| Plein écran / musique | F11 / F2 | |
+
+## Compiler et lancer
+
+```bash
+make          # compile dans build/game
+make run      # compile puis lance le jeu
+make test     # vérifie la génération sur 4000 étages
+make clean
+```
+
+Lance le jeu **depuis la racine du projet** : il charge `assets/` en chemin relatif.
+
+### Outils de test
+
+- `KM_AUTOTEST=1 ./build/game` : un bot joue un scénario et enregistre des captures `shot_*.png`.
+- `KM_AUTOTEST=soak ./build/game` : enchaîne 30 étages pour détecter les plantages.
+- `KM_AUTOTEST=balance ./build/game` : un bot sans invincibilité nettoie les étages 1 à 5 et affiche les dégâts subis.
+
+## Architecture
+
+| Fichier | Rôle |
+| --- | --- |
+| `include/game.h` | Types, constantes et prototypes partagés |
+| `src/main.c` | Fenêtre, boucle principale, rendu 640×360 agrandi sans flou |
+| `src/game.c` | Machine à états, étages, salles, progression, scores |
+| `src/world.c` | Génération procédurale, collisions, vision, lumière, pathfinding |
+| `src/player.c` | Chevalier : déplacement, épée, parade, dash, améliorations |
+| `src/enemy.c` | IA des ennemis et du boss |
+| `src/combat.c` | Projectiles, bombes, explosions, objets destructibles |
+| `src/items.c` | Objets, coffres, boutique, autel |
+| `src/fx.c` | Particules, textes flottants, tremblement |
+| `src/ui.c` | HUD, minimap, menus et écrans |
+| `src/assets.c` | Textures (chargées et générées), sons (chargés et synthétisés), musiques |
+| `src/autotest.c` | Bot de test (actif seulement avec `KM_AUTOTEST`) |
+| `tests/gen_check.c` | Test de la génération procédurale |
+
+---
+
 # Environnement de développement – Projet Raylib (C)
 
 Ce projet utilise **raylib** pour le rendu graphique et est développé en **C**, avec une compilation via **Makefile**.  
@@ -72,7 +146,7 @@ make
 ### 6. Lancer le programme
 
 ```bash
-./game
+make run        # ou ./build/game
 ```
 
 ---
@@ -146,7 +220,7 @@ make
 ## 6. Lancer le programme
 
 ```bash
-./game.exe
+make run        # ou ./build/game.exe
 ```
 
 ---
