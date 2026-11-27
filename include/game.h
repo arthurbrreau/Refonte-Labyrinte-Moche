@@ -126,6 +126,29 @@ typedef struct {
 
 extern const UpgradeDef UPGRADES[UP_COUNT];
 
+// ----------------------------------------------------------------------------
+// Armes (débloquées au fil des parties ou trouvées dans le donjon)
+// ----------------------------------------------------------------------------
+typedef enum { W_SWORD = 0, W_DAGGERS, W_SPEAR, W_AXE, W_HAMMER, W_BOW, W_COUNT } WeaponId;
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    const char *unlockText;
+    float dmgMul;       // multiplicateur de la force du joueur
+    int dmgAdd;
+    float rangeMul;     // multiplicateur de la portée
+    float cdMul;        // multiplicateur du temps entre deux coups
+    float arc;          // ouverture du coup (degrés)
+    float knock;        // recul infligé
+    float critAdd;
+    float moveMul;      // vitesse pendant l'attaque
+    float animTime;     // durée de l'animation
+    Color color;
+} WeaponDef;
+
+extern const WeaponDef WEAPONS[W_COUNT];
+
 typedef struct {
     Vector2 pos;
     Vector2 moveDir;
@@ -167,6 +190,10 @@ typedef struct {
     int thorns;
     bool phoenix;
     int stacks[UP_COUNT];
+    WeaponId weapon;
+    int shield;           // coups bloqués restants (bouclier du marchand)
+    float atkDur;         // durée de l'animation du coup en cours
+    float smashT;         // marteau : délai avant l'impact
 } Player;
 
 // ----------------------------------------------------------------------------
@@ -200,6 +227,7 @@ typedef struct {
     float aux;            // valeur libre (angle de spirale...)
     int lastAttack;
     bool hitWall;
+    float stun;           // étourdi (marteau)
 } Enemy;
 
 // ----------------------------------------------------------------------------
@@ -232,10 +260,10 @@ typedef struct {
 typedef enum {
     PK_GOLD = 0, PK_HEART, PK_POTION, PK_KEY, PK_BOMB, PK_XP,
     PK_BOOTS, PK_LENS, PK_HEART_CONTAINER,
-    PK_CHEST, PK_GOLD_CHEST, PK_RELIC, PK_SHOP, PK_ALTAR,
+    PK_CHEST, PK_GOLD_CHEST, PK_RELIC, PK_SHOP, PK_ALTAR, PK_WEAPON, PK_MERCHANT,
 } PickupType;
 
-typedef enum { SHOP_POTION = 0, SHOP_BOMBS, SHOP_HEAL, SHOP_CONTAINER, SHOP_SCROLL, SHOP_KEY, SHOP_COUNT } ShopKind;
+typedef enum { SHOP_POTION = 0, SHOP_BOMBS, SHOP_HEAL, SHOP_CONTAINER, SHOP_SCROLL, SHOP_KEY, SHOP_WEAPON, SHOP_WHETSTONE, SHOP_SHIELD, SHOP_MAP, SHOP_COUNT } ShopKind;
 
 typedef struct {
     bool active;
@@ -284,14 +312,49 @@ typedef struct {
     int level;
     float time;
     bool won;
+    int difficulty;
 } ScoreEntry;
+
+// ----------------------------------------------------------------------------
+// Difficulté
+// ----------------------------------------------------------------------------
+typedef enum { DIFF_EASY = 0, DIFF_NORMAL, DIFF_HARD, DIFF_IMPOSSIBLE, DIFF_COUNT } Difficulty;
+
+typedef struct {
+    const char *name;
+    const char *desc;
+    float enemyHp;      // multiplicateur des PV ennemis
+    float enemySpeed;
+    float enemyCount;   // multiplicateur du nombre d'ennemis
+    int enemyDmg;       // dégâts ajoutés (peut être négatif, minimum 1)
+    int startHp;        // PV de départ (demi-coeurs)
+    int startPotions;
+    float scoreMul;
+    Color color;
+} DifficultyDef;
+
+extern const DifficultyDef DIFFICULTIES[DIFF_COUNT];
+
+// ----------------------------------------------------------------------------
+// Progression entre les parties (progress.txt)
+// ----------------------------------------------------------------------------
+typedef struct {
+    unsigned int unlocked;   // bit i = arme i débloquée
+    int totalKills;
+    int totalElites;
+    int bestFloor;
+    int bossKills;
+    int runs;
+    int lastWeapon;
+    int lastDifficulty;
+} Progress;
 
 // ----------------------------------------------------------------------------
 // État global du jeu
 // ----------------------------------------------------------------------------
 typedef enum {
     ST_TITLE = 0, ST_PLAYING, ST_PAUSED, ST_LEVELUP, ST_GAMEOVER, ST_VICTORY,
-    ST_SCORES, ST_HELP,
+    ST_SCORES, ST_HELP, ST_WEAPONSELECT, ST_DIFFICULTY,
 } GameState;
 
 typedef struct {
@@ -313,6 +376,7 @@ typedef struct {
     float realTime;
 
     int floor;
+    Difficulty difficulty;
     float runTime;
     int kills;
     int goldTotal;
@@ -353,6 +417,7 @@ typedef struct {
     Vector2 mouseScreen;
     bool usingGamepad;
 
+    Progress progress;    // progression permanente (armes débloquées)
     ScoreEntry scores[MAX_SCORES];
     int scoreCount;
     int lastScoreRank;
@@ -391,6 +456,9 @@ typedef struct {
     Texture2D attack, hammer, spikesUp, spikesDown, portal, wall, sand, water, sol;
     Texture2D floors[BIOME_COUNT];   // atlas 4 variantes générées (128x32)
     Texture2D noise;                 // bruit pour la vignette
+    // textures pixel art générées par tools/make_gfx.py (assets/gfx)
+    Texture2D gKnight, gKnightHurt, gSkeleton, gSlime, gSlimeGold, gBat, gPot, gCrate, gChest;
+    Texture2D gDoor, gStairs, gWallTop, gWallDecor, gCoin, gKey, gPotion, gBomb, gPedestal, gWeapons;
     Sound sfx[SFX_COUNT][SFX_VOICES];
     int sfxNext[SFX_COUNT];
     bool sfxLoaded[SFX_COUNT];
@@ -465,6 +533,9 @@ void PlayerHeal(int amount);
 void PlayerApplyUpgrade(UpgradeId id);
 void PlayerAddXP(int xp);
 Vector2 PlayerInputMove(void);
+int PlayerWeaponDamage(void);
+float PlayerReach(void);
+float PlayerAtkCd(void);
 
 // ----------------------------------------------------------------------------
 // enemy.c
@@ -537,6 +608,9 @@ Vector2 WorldToScreen(Vector2 w);
 int  UIMenuInput(int count, int *sel, float yFrac);  // renvoie l'index validé ou -1
 Rectangle UIMenuItemRect(int i, int count, float yFrac);
 Rectangle UICardRect(int i, int count);
+Rectangle UIWeaponCardRect(int i);
+void UIDrawWeaponSelect(void);
+void UIDrawDifficulty(void);
 bool UIMouseOverRect(Rectangle r);
 
 // ----------------------------------------------------------------------------
@@ -552,6 +626,8 @@ void GameMessage(const char *text, Color color);
 void GameBanner(const char *title, const char *sub);
 void GameOnEnemyKilled(int idx);
 void GameOnRoomCleared(int roomId);
+void GameRestockShop(void);
+void GameRevealMap(void);
 void GameOnBossKilled(void);
 void GameOnPlayerDeath(void);
 void GameOfferUpgrades(void);
@@ -559,6 +635,12 @@ void GameRequestLevelUp(void);
 float GameDifficulty(void);
 void ScoresLoad(void);
 void ScoresSave(void);
+void ProgressSave(void);
+bool WeaponUnlocked(WeaponId w);
+void WeaponUnlock(WeaponId w, bool announce);
+void ProgressCheckUnlocks(void);
+const char *WeaponUnlockProgress(WeaponId w);
+void DrawWeaponIcon(WeaponId w, Vector2 pos, float scale, float rotation, Color tint);
 
 // autotest.c (outil de développement)
 void AutotestUpdate(void);

@@ -6,3 +6,4 @@ Makefile
 .DS_Store
 scores.txt
 shot_*.png
+progress.txt

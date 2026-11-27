@@ -7,13 +7,16 @@ Descends dans un donjon généré aléatoirement, étage après étage, jusqu'au
 
 - **Donjons procéduraux** : chaque étage (100 × 72 tuiles) contient 13 à 21 salles reliées par des couloirs, avec boucles, salle secrète, boutique, salle au trésor, salle élite et escalier.
 - **4 biomes** : Cryptes oubliées, Sables engloutis, Abysses inondés, Antre du Roi (lave).
-- **Combat à l'épée** à la souris (ou à la manette), **dash** invincible, **bombes**, **potions**.
+- **4 difficultés** : Facile, Moyen, Difficile, Impossible (score multiplié selon la difficulté).
+- **6 armes** : épée, dagues, lance, hache, marteau (zone + étourdissement), arc. Elles se débloquent par des exploits (étage atteint, ennemis vaincus...) ou en les trouvant dans le donjon. Progression sauvegardée dans `progress.txt`.
+- **Combat** à la souris (ou à la manette), **dash** invincible, **bombes**, **potions**.
 - **Parade** : frappe une flèche ou un orbe pour le renvoyer.
 - **7 ennemis** : squelette, archer, chauve-souris, slime (se divise), brute (charge), nécromancien (invocations, orbes à tête chercheuse), et le **boss** en 2 phases.
 - **Élites** à aura dorée : ils gardent la **clé** de l'escalier.
 - **Salles verrouillées** : les grilles se ferment tant qu'il reste des ennemis. Certaines tendent des **embuscades** en plusieurs vagues.
 - **Progression** : expérience, montées de niveau, **15 améliorations** au choix (Lame spectrale, Vampirisme, Plume de phénix...).
-- **Boutique**, **coffres**, **reliques**, **autel de sacrifice**, murs fissurés à faire sauter, caisses et jarres destructibles.
+- **Boutique** (4 articles, relance du stock auprès du marchand) : potions, bombes, pierre d'aiguisage, bouclier, carte, armes, clé...
+- **Coffres**, **reliques**, **autel de sacrifice**, murs fissurés à faire sauter, caisses et jarres destructibles.
 - **Pièges** : pics rythmés, portails de téléportation, lave.
 - **Lumière dynamique** : champ de vision, torches, brouillard de guerre, minimap et carte complète.
 - **Effets** : particules, tremblement d'écran, gel à l'impact, sons synthétisés à la volée.
@@ -68,6 +71,7 @@ Lance le jeu **depuis la racine du projet** : il charge `assets/` en chemin rela
 | `src/ui.c` | HUD, minimap, menus et écrans |
 | `src/assets.c` | Textures (chargées et générées), sons (chargés et synthétisés), musiques |
 | `src/autotest.c` | Bot de test (actif seulement avec `KM_AUTOTEST`) |
+| `tools/make_gfx.py` | Génère les textures pixel art de `assets/gfx/` (Python + Pillow) |
 | `tests/gen_check.c` | Test de la génération procédurale |
 
 ---

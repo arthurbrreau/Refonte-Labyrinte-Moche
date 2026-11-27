@@ -62,6 +62,10 @@ const char *ShopName(ShopKind k)
         case SHOP_CONTAINER: return "Coeur de cristal (+1 max)";
         case SHOP_SCROLL:    return "Parchemin (amelioration)";
         case SHOP_KEY:       return "Cle de l'etage";
+        case SHOP_WEAPON:    return "Arme";
+        case SHOP_WHETSTONE: return "Pierre d'aiguisage (+1 degat)";
+        case SHOP_SHIELD:    return "Bouclier (bloque 2 coups)";
+        case SHOP_MAP:       return "Carte de l'etage";
         default:             return "?";
     }
 }
@@ -189,12 +193,31 @@ static Pickup *NearestInteractable(float maxDist)
     {
         Pickup *p = &G.pickups[i];
         if (!p->active) continue;
-        bool inter = (p->type == PK_CHEST || p->type == PK_GOLD_CHEST || p->type == PK_ALTAR) ? !p->opened : (p->type == PK_RELIC || p->type == PK_SHOP);
+        bool inter = (p->type == PK_CHEST || p->type == PK_GOLD_CHEST || p->type == PK_ALTAR) ? !p->opened : (p->type == PK_RELIC || p->type == PK_SHOP || p->type == PK_WEAPON || p->type == PK_MERCHANT);
         if (!inter) continue;
         float d = Vector2Distance(p->pos, G.player.pos);
         if (d < bd) { bd = d; best = p; }
     }
     return best;
+}
+
+static void TakeWeapon(WeaponId w, Vector2 at)
+{
+    Player *pl = &G.player;
+    WeaponId old = pl->weapon;
+    if (old != w)
+    {
+        Pickup *d = PickupSpawn(PK_WEAPON, at, old);
+        if (d) { d->vz = 120; d->z = 1; }
+    }
+    pl->weapon = w;
+    pl->atkCd = 0.3f;
+    pl->atkTimer = 0;
+    pl->smashT = 0;
+    PlaySfx(SFX_PARRY, 1.0f, 0);
+    FxBurst(pl->pos, 24, 140, 0.6f, 3, WEAPONS[w].color, FX_SPARK);
+    if (!WeaponUnlocked(w)) WeaponUnlock(w, true);
+    else GameMessage(TextFormat("%s : %s", WEAPONS[w].name, WEAPONS[w].desc), WEAPONS[w].color);
 }
 
 static void OpenChest(Pickup *p)
@@ -238,6 +261,10 @@ static void Buy(Pickup *p)
         case SHOP_CONTAINER: pl->maxHp += 2; pl->hp += 2; break;
         case SHOP_SCROLL:    G.pendingLevelUps++; break;
         case SHOP_KEY:       pl->keys++; break;
+        case SHOP_WEAPON:    TakeWeapon((WeaponId)p->value, Vector2Add(p->pos, (Vector2){ 0, 22 })); break;
+        case SHOP_WHETSTONE: pl->damage += 1; FxText(pl->pos, "+1 degat", (Color){ 255, 200, 120, 255 }, 18); break;
+        case SHOP_SHIELD:    pl->shield = pl->shield + 2 > 4 ? 4 : pl->shield + 2; break;
+        case SHOP_MAP:       GameRevealMap(); break;
         default: break;
     }
     GameMessage(TextFormat("Achete : %s", ShopName(p->shopKind)), (Color){ 255, 220, 120, 255 });
@@ -260,6 +287,30 @@ bool PickupsInteract(void)
             FxBurst(p->pos, 40, 200, 0.9f, 3, (Color){ 255, 220, 100, 255 }, FX_SPARK);
             break;
         case PK_SHOP: Buy(p); break;
+        case PK_MERCHANT:
+        {
+            int cost = 6 + p->value * 6;
+            if (G.player.gold < cost)
+            {
+                PlaySfx(SFX_DENY, 1.0f, 0);
+                GameMessage(TextFormat("\"Reviens avec %d pieces d'or...\"", cost), (Color){ 200, 180, 255, 255 });
+                break;
+            }
+            G.player.gold -= cost;
+            p->value++;
+            GameRestockShop();
+            PlaySfx(SFX_BUY, 1.0f, 0.1f);
+            GameMessage("\"Voyons ce que j'ai d'autre...\"", (Color){ 200, 180, 255, 255 });
+            break;
+        }
+        case PK_WEAPON:
+        {
+            WeaponId w = (WeaponId)p->value;
+            Vector2 at = p->pos;
+            p->active = false;
+            TakeWeapon(w, at);
+            break;
+        }
         case PK_ALTAR:
             if (G.player.maxHp <= 2)
             {
@@ -285,68 +336,40 @@ bool PickupsInteract(void)
 // ----------------------------------------------------------------------------
 // Rendu
 // ----------------------------------------------------------------------------
+static void DrawCentered(Texture2D tex, int frame, Vector2 c, float scale, Color tint)
+{
+    float sz = 32 * scale;
+    DrawTexturePro(tex, (Rectangle){ frame * 32.0f, 0, 32, 32 }, (Rectangle){ c.x - sz / 2, c.y - sz / 2, sz, sz }, (Vector2){ 0 }, 0, tint);
+}
+
 static void DrawCoin(Vector2 c, float t, float r)
 {
-    float w = fabsf(cosf(t * 4)) * r + 1;
-    DrawEllipse((int)c.x, (int)c.y, w, r, (Color){ 230, 170, 30, 255 });
-    DrawEllipse((int)c.x, (int)c.y, fmaxf(0.5f, w - 1.5f), r - 1.5f, (Color){ 255, 215, 70, 255 });
-    if (w > r * 0.5f) DrawRectangle((int)(c.x - w * 0.3f), (int)(c.y - r * 0.5f), 1, (int)r, (Color){ 255, 250, 200, 255 });
+    DrawCentered(A.gCoin, ((int)(t * 8)) % 4, c, r / 5.0f, WHITE);
 }
 
 static void DrawKeyIcon(Vector2 c, float s, Color col)
 {
-    DrawRing(Vector2Add(c, (Vector2){ -5 * s, 0 }), 2.0f * s, 4.0f * s, 0, 360, 12, col);
-    DrawRectangle((int)(c.x - 2 * s), (int)(c.y - 1 * s), (int)(10 * s), (int)(2.5f * s), col);
-    DrawRectangle((int)(c.x + 5 * s), (int)(c.y), (int)(2 * s), (int)(4 * s), col);
-    DrawRectangle((int)(c.x + 2 * s), (int)(c.y), (int)(2 * s), (int)(3 * s), col);
+    (void)col;
+    DrawCentered(A.gKey, 0, c, 0.75f * s, WHITE);
 }
 
-static void DrawPotionIcon(Vector2 c, float s)
-{
-    DrawRectangle((int)(c.x - 2 * s), (int)(c.y - 8 * s), (int)(4 * s), (int)(4 * s), (Color){ 200, 200, 220, 255 });
-    DrawRectangle((int)(c.x - 2.5f * s), (int)(c.y - 9 * s), (int)(5 * s), (int)(2 * s), (Color){ 140, 90, 50, 255 });
-    DrawCircleV((Vector2){ c.x, c.y }, 5.5f * s, (Color){ 220, 220, 240, 255 });
-    DrawCircleV((Vector2){ c.x, c.y + 0.5f * s }, 4.5f * s, (Color){ 230, 40, 70, 255 });
-    DrawCircleV((Vector2){ c.x - 1.5f * s, c.y - 1.5f * s }, 1.2f * s, (Color){ 255, 200, 210, 255 });
-}
-
-static void DrawBombIcon(Vector2 c, float s)
-{
-    DrawCircleV(c, 5 * s, (Color){ 40, 40, 50, 255 });
-    DrawCircleV(Vector2Add(c, (Vector2){ -1.5f * s, -1.5f * s }), 1.5f * s, (Color){ 140, 140, 160, 255 });
-    DrawLineEx(Vector2Add(c, (Vector2){ 2 * s, -4 * s }), Vector2Add(c, (Vector2){ 4 * s, -7 * s }), 1.5f * s, (Color){ 170, 130, 80, 255 });
-}
+static void DrawPotionIcon(Vector2 c, float s) { DrawCentered(A.gPotion, 0, c, 0.7f * s, WHITE); }
+static void DrawBombIcon(Vector2 c, float s) { DrawCentered(A.gBomb, 0, c, 0.65f * s, WHITE); }
 
 static void DrawChest(Vector2 c, bool opened, bool golden)
 {
-    Color wood = golden ? (Color){ 200, 160, 40, 255 } : (Color){ 130, 80, 40, 255 };
-    Color trim = golden ? (Color){ 255, 240, 160, 255 } : (Color){ 210, 170, 60, 255 };
     DrawEllipse((int)c.x, (int)c.y + 9, 13, 4, (Color){ 0, 0, 0, 90 });
-    DrawRectangle((int)c.x - 12, (int)c.y - 4, 24, 13, wood);
-    DrawRectangle((int)c.x - 12, (int)c.y - 4, 24, 2, trim);
-    DrawRectangle((int)c.x - 12, (int)c.y + 7, 24, 2, ColorBrightness(wood, -0.4f));
-    if (opened)
-    {
-        DrawRectangle((int)c.x - 11, (int)c.y - 3, 22, 4, (Color){ 20, 12, 8, 255 });
-        DrawRectangle((int)c.x - 12, (int)c.y - 13, 24, 8, ColorBrightness(wood, -0.2f));
-        DrawRectangle((int)c.x - 12, (int)c.y - 13, 24, 2, trim);
-    }
-    else
-    {
-        DrawRectangle((int)c.x - 12, (int)c.y - 11, 24, 8, ColorBrightness(wood, 0.1f));
-        DrawRectangle((int)c.x - 12, (int)c.y - 11, 24, 2, trim);
-        DrawRectangle((int)c.x - 2, (int)c.y - 6, 4, 6, trim);
-        DrawRectangle((int)c.x - 1, (int)c.y - 3, 2, 2, (Color){ 30, 20, 10, 255 });
-    }
-    DrawRectangle((int)c.x - 12, (int)c.y - 11, 2, 20, trim);
-    DrawRectangle((int)c.x + 10, (int)c.y - 11, 2, 20, trim);
+    DrawTextureRec(A.gChest, (Rectangle){ ((golden ? 2 : 0) + (opened ? 1 : 0)) * 32.0f, 0, 32, 32 }, (Vector2){ c.x - 16, c.y - 18 }, WHITE);
+}
+
+static void DrawPedestal(Vector2 c)
+{
+    DrawTexture(A.gPedestal, (int)c.x - 16, (int)c.y - 10, WHITE);
 }
 
 static void DrawShopItem(Pickup *p, Vector2 c)
 {
-    // piédestal
-    DrawRectangle((int)c.x - 11, (int)c.y + 2, 22, 10, (Color){ 90, 80, 100, 255 });
-    DrawRectangle((int)c.x - 11, (int)c.y + 2, 22, 2, (Color){ 140, 130, 150, 255 });
+    DrawPedestal(c);
     float bob = sinf(p->t * 3) * 2;
     Vector2 ic = { c.x, c.y - 8 + bob };
     switch (p->shopKind)
@@ -363,6 +386,26 @@ static void DrawShopItem(Pickup *p, Vector2 c)
             DrawRectangle((int)ic.x - 4, (int)ic.y + 1, 6, 1, (Color){ 120, 90, 60, 255 });
             break;
         case SHOP_KEY: DrawKeyIcon(ic, 1.0f, (Color){ 255, 210, 70, 255 }); break;
+        case SHOP_WEAPON: DrawWeaponIcon((WeaponId)p->value, ic, 0.8f, 0, WHITE); break;
+        case SHOP_WHETSTONE:
+            DrawRectangle((int)ic.x - 8, (int)ic.y - 3, 16, 7, (Color){ 130, 130, 145, 255 });
+            DrawRectangle((int)ic.x - 8, (int)ic.y - 3, 16, 2, (Color){ 190, 190, 205, 255 });
+            DrawRectangleLines((int)ic.x - 9, (int)ic.y - 4, 18, 9, (Color){ 24, 20, 34, 255 });
+            DrawPoly((Vector2){ ic.x + 6, ic.y - 7 }, 4, 2.5f, G.time * 180, WHITE);
+            break;
+        case SHOP_SHIELD:
+            DrawTriangle((Vector2){ ic.x - 8, ic.y - 2 }, (Vector2){ ic.x, ic.y + 10 }, (Vector2){ ic.x + 8, ic.y - 2 }, (Color){ 70, 120, 210, 255 });
+            DrawRectangle((int)ic.x - 8, (int)ic.y - 9, 16, 8, (Color){ 70, 120, 210, 255 });
+            DrawRectangle((int)ic.x - 1, (int)ic.y - 8, 2, 14, (Color){ 230, 200, 80, 255 });
+            DrawRectangle((int)ic.x - 6, (int)ic.y - 4, 12, 2, (Color){ 230, 200, 80, 255 });
+            break;
+        case SHOP_MAP:
+            DrawRectangle((int)ic.x - 8, (int)ic.y - 7, 16, 13, (Color){ 230, 214, 170, 255 });
+            DrawRectangleLines((int)ic.x - 9, (int)ic.y - 8, 18, 15, (Color){ 120, 90, 50, 255 });
+            DrawLine((int)ic.x - 6, (int)ic.y - 3, (int)ic.x + 2, (int)ic.y - 3, (Color){ 120, 90, 50, 255 });
+            DrawLine((int)ic.x - 6, (int)ic.y + 1, (int)ic.x, (int)ic.y + 1, (Color){ 120, 90, 50, 255 });
+            DrawText("x", (int)ic.x + 2, (int)ic.y - 2, 10, (Color){ 200, 40, 40, 255 });
+            break;
         default: break;
     }
     const char *price = TextFormat("%d", p->price);
@@ -399,7 +442,8 @@ static void DrawMerchant(void)
     DrawRectangle((int)c.x + 13, (int)(c.y - 5), 6, 7, (Color){ 255, 210, 100, 255 });
     DrawRectangleLines((int)c.x + 13, (int)(c.y - 5), 6, 7, (Color){ 80, 60, 30, 255 });
 
-    if (Vector2Distance(G.player.pos, c) < 110)
+    float dm = Vector2Distance(G.player.pos, c);
+    if (dm < 110 && dm > 34)
     {
         const char *t = "Bienvenue, voyageur...";
         int tw = MeasureText(t, 10);
@@ -421,7 +465,7 @@ void PickupsDraw(void)
         float bob = (p->z <= 0) ? sinf(p->t * 3) * 1.5f : 0;
         Vector2 c = { p->pos.x, p->pos.y - p->z + bob };
         bool small = p->type == PK_GOLD || p->type == PK_XP;
-        if (p->type != PK_SHOP && p->type != PK_CHEST && p->type != PK_GOLD_CHEST && p->type != PK_ALTAR)
+        if (p->type != PK_SHOP && p->type != PK_CHEST && p->type != PK_GOLD_CHEST && p->type != PK_ALTAR && p->type != PK_MERCHANT)
             DrawEllipse((int)p->pos.x, (int)p->pos.y + 6, small ? 4 : 7, small ? 1.5f : 2.5f, (Color){ 0, 0, 0, 80 });
         switch (p->type)
         {
@@ -459,8 +503,7 @@ void PickupsDraw(void)
             case PK_GOLD_CHEST: DrawChest(p->pos, p->opened, true); break;
             case PK_RELIC:
             {
-                DrawRectangle((int)p->pos.x - 12, (int)p->pos.y + 2, 24, 10, (Color){ 100, 90, 110, 255 });
-                DrawRectangle((int)p->pos.x - 12, (int)p->pos.y + 2, 24, 2, (Color){ 160, 150, 170, 255 });
+                DrawPedestal(p->pos);
                 BeginBlendMode(BLEND_ADDITIVE);
                 DrawCircleGradient((int)c.x, (int)c.y - 10, 26, (Color){ 255, 210, 80, 100 }, (Color){ 0, 0, 0, 0 });
                 EndBlendMode();
@@ -468,6 +511,16 @@ void PickupsDraw(void)
                 break;
             }
             case PK_SHOP: DrawShopItem(p, p->pos); break;
+            case PK_MERCHANT: break;
+            case PK_WEAPON:
+            {
+                Color gc = WEAPONS[p->value].color;
+                BeginBlendMode(BLEND_ADDITIVE);
+                DrawCircleGradient((int)c.x, (int)c.y - 6, 22, (Color){ gc.r, gc.g, gc.b, 90 }, (Color){ 0, 0, 0, 0 });
+                EndBlendMode();
+                DrawWeaponIcon((WeaponId)p->value, (Vector2){ c.x, c.y - 8 }, 0.9f, sinf(p->t * 2) * 8, WHITE);
+                break;
+            }
             case PK_ALTAR:
             {
                 Vector2 b = p->pos;
@@ -504,7 +557,12 @@ void PickupsDrawPrompts(void)
         {
             case PK_CHEST: case PK_GOLD_CHEST: txt = "[E] Ouvrir"; break;
             case PK_RELIC: txt = "[E] Prendre la relique"; break;
-            case PK_SHOP: txt = TextFormat("[E] %s - %d or", ShopName(p->shopKind), p->price); break;
+            case PK_SHOP:
+                if (p->shopKind == SHOP_WEAPON) txt = TextFormat("[E] %s - %d or", WEAPONS[p->value].name, p->price);
+                else txt = TextFormat("[E] %s - %d or", ShopName(p->shopKind), p->price);
+                break;
+            case PK_MERCHANT: txt = TextFormat("[E] Nouveau stock - %d or", 6 + p->value * 6); break;
+            case PK_WEAPON: txt = TextFormat("[E] Prendre : %s (%s)", WEAPONS[p->value].name, WEAPONS[p->value].desc); break;
             case PK_ALTAR: txt = "[E] Sacrifier 1 coeur max : 2 ameliorations"; break;
             default: break;
         }

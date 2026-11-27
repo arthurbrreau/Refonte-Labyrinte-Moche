@@ -334,6 +334,26 @@ void AssetsLoad(void)
     A.water       = LoadTexture("assets/water.png");
     A.sol         = LoadTexture("assets/sol.png");
     SetTextureWrap(A.water, TEXTURE_WRAP_REPEAT);
+
+    A.gKnight     = LoadTexture("assets/gfx/knight.png");
+    A.gKnightHurt = LoadTexture("assets/gfx/knight_hurt.png");
+    A.gSkeleton   = LoadTexture("assets/gfx/skeleton.png");
+    A.gSlime      = LoadTexture("assets/gfx/slime.png");
+    A.gSlimeGold  = LoadTexture("assets/gfx/slime_gold.png");
+    A.gBat        = LoadTexture("assets/gfx/bat.png");
+    A.gPot        = LoadTexture("assets/gfx/pot.png");
+    A.gCrate      = LoadTexture("assets/gfx/crate.png");
+    A.gChest      = LoadTexture("assets/gfx/chest.png");
+    A.gDoor       = LoadTexture("assets/gfx/door.png");
+    A.gStairs     = LoadTexture("assets/gfx/stairs.png");
+    A.gWallTop    = LoadTexture("assets/gfx/wall_top.png");
+    A.gWallDecor  = LoadTexture("assets/gfx/wall_decor.png");
+    A.gCoin       = LoadTexture("assets/gfx/coin.png");
+    A.gKey        = LoadTexture("assets/gfx/key.png");
+    A.gPotion     = LoadTexture("assets/gfx/potion.png");
+    A.gBomb       = LoadTexture("assets/gfx/bomb.png");
+    A.gPedestal   = LoadTexture("assets/gfx/pedestal.png");
+    A.gWeapons    = LoadTexture("assets/gfx/weapons.png");
     SetTextureWrap(A.sand, TEXTURE_WRAP_REPEAT);
 
     A.floors[BIOME_CRYPT]  = GenFloorAtlas((Color){ 74, 72, 92, 255 },  (Color){ 70, 104, 64, 255 }, 11, 0.05f);
@@ -370,7 +390,10 @@ void AssetsUnload(void)
 {
     Texture2D *texs[] = { &A.knight, &A.knightLeft, &A.knightHurt, &A.skeleton, &A.heart, &A.hermes, &A.lens,
                           &A.trophy, &A.attack, &A.hammer, &A.spikesUp, &A.spikesDown, &A.portal, &A.wall,
-                          &A.sand, &A.water, &A.sol, &A.noise };
+                          &A.sand, &A.water, &A.sol, &A.noise,
+                          &A.gKnight, &A.gKnightHurt, &A.gSkeleton, &A.gSlime, &A.gSlimeGold, &A.gBat, &A.gPot, &A.gCrate,
+                          &A.gChest, &A.gDoor, &A.gStairs, &A.gWallTop, &A.gWallDecor, &A.gCoin, &A.gKey, &A.gPotion,
+                          &A.gBomb, &A.gPedestal, &A.gWeapons };
     for (size_t i = 0; i < sizeof(texs) / sizeof(texs[0]); i++) UnloadTexture(*texs[i]);
     for (int b = 0; b < BIOME_COUNT; b++) UnloadTexture(A.floors[b]);
 
@@ -440,4 +463,11 @@ void MusicUpdate(void)
     if (G.musicMuted) { if (IsMusicStreamPlaying(*A.current)) PauseMusicStream(*A.current); return; }
     if (!IsMusicStreamPlaying(*A.current)) ResumeMusicStream(*A.current);
     UpdateMusicStream(*A.current);
+}
+
+// icône d'arme centrée sur pos (l'icône pointe naturellement vers le haut-droite)
+void DrawWeaponIcon(WeaponId w, Vector2 pos, float scale, float rotation, Color tint)
+{
+    float s = 32 * scale;
+    DrawTexturePro(A.gWeapons, (Rectangle){ w * 32.0f, 0, 32, 32 }, (Rectangle){ pos.x, pos.y, s, s }, (Vector2){ s / 2, s / 2 }, rotation, tint);
 }

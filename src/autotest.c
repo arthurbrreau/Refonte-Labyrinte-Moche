@@ -44,12 +44,13 @@ static void BotThink(void)
     Enemy *e = &G.enemies[best];
     Vector2 dir = Vector2Normalize(Vector2Subtract(e->pos, p->pos));
     p->aim = dir;
-    if (bd > p->range + e->radius - 6)
+    if (p->weapon != W_BOW && bd > PlayerReach() + e->radius - 6)
     {
         Vector2 perp = { -dir.y, dir.x };
         G.botMove = Vector2Normalize(Vector2Add(dir, Vector2Scale(perp, sinf(gFrame * 0.05f) * 0.4f)));
     }
-    if (bd < p->range + e->radius + 6) G.botAttack = true;
+    if (bd < PlayerReach() + e->radius + 6) G.botAttack = true;
+    if (p->weapon == W_BOW && WorldLOS(p->pos, e->pos)) { G.botAttack = true; if (bd < 120) G.botMove = Vector2Scale(dir, -1); }
     if ((gFrame % 90) == 0) G.botDash = true;
 }
 
@@ -217,13 +218,26 @@ void AutotestUpdate(void)
     BotThink();
     switch (gFrame)
     {
-        case 90:  Shot("01_title"); break;
-        case 91:  GameStartRun(); break;
+        case 60:  Shot("01_title"); break;
+        case 85:  G.state = ST_DIFFICULTY; G.stateT = 0; G.menuSel = 2; break;
+        case 88:  Shot("01a_difficulty"); break;
+        case 91:  G.state = ST_WEAPONSELECT; G.stateT = 0; G.menuSel = 1; break;
+        case 130: Shot("01b_weapons"); break;
+        case 131: GameStartRun(); break;
         case 200: Shot("02_floor1_start"); break;
         case 210: G.botMap = true; break;
         case 215: Shot("03_map"); G.botMap = false; break;
         case 220: TeleportToRoom(G.world.eliteRoom, 2); break;
         case 330: Shot("04_combat"); break;
+        case 340: G.player.weapon = W_SPEAR; break;
+        case 372: Shot("04b_spear"); break;
+        case 380: G.player.weapon = W_AXE; break;
+        case 412: Shot("04c_axe"); break;
+        case 420: G.player.weapon = W_HAMMER; break;
+        case 452: Shot("04d_hammer"); break;
+        case 460: G.player.weapon = W_BOW; break;
+        case 490: Shot("04e_bow"); break;
+        case 500: G.player.weapon = W_DAGGERS; break;
         case 520: Shot("05_combat_later"); break;
         case 700: G.pendingLevelUps = 1; break;
         case 760: Shot("06_levelup"); break;
@@ -232,7 +246,7 @@ void AutotestUpdate(void)
             break;
         case 780: G.floor = 2; G.player.keys = 1; GameNextFloor(); break;
         case 900: Shot("07_floor3"); break;
-        case 905: TeleportToRoom(G.world.shopRoom, 0); break;
+        case 905: TeleportToRoom(G.world.shopRoom, 1); G.player.gold = 80; G.player.shield = 2; break;
         case 960: Shot("08_shop"); break;
         case 980: G.floor = 6; GameNextFloor(); break;
         case 1100: Shot("09_floor7"); break;
@@ -246,8 +260,8 @@ void AutotestUpdate(void)
         case 1961: G.state = ST_PLAYING; break;
         case 1970: gGod = false; G.player.phoenix = false; G.player.invuln = 0; PlayerDamage(99, G.player.pos); break;
         case 2140: Shot("14_gameover"); break;
-        case 2150: G.state = ST_HELP; G.prevState = ST_TITLE; break;
-        case 2160: Shot("15_help"); break;
+        case 2150: G.state = ST_SCORES; break;
+        case 2160: Shot("15_scores"); break;
         case 2170: G.quit = true; break;
     }
 }

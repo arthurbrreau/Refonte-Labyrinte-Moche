@@ -15,13 +15,13 @@
 typedef struct { int hp; float speed; float radius; int damage; } EnemyStats;
 
 static const EnemyStats STATS[E_TYPE_COUNT] = {
-    [E_SKELETON]    = { 4,  62, 10, 1 },
-    [E_ARCHER]      = { 3,  52, 10, 1 },
-    [E_BAT]         = { 2, 100,  8, 1 },
-    [E_SLIME]       = { 6,   0, 12, 1 },
+    [E_SKELETON]    = { 5,  72, 10, 1 },
+    [E_ARCHER]      = { 4,  56, 10, 1 },
+    [E_BAT]         = { 2, 112,  8, 1 },
+    [E_SLIME]       = { 7,   0, 12, 1 },
     [E_SLIME_SMALL] = { 2,   0,  7, 1 },
-    [E_BRUTE]       = { 16, 42, 14, 2 },
-    [E_MAGE]        = { 7,  55, 10, 1 },
+    [E_BRUTE]       = { 18, 46, 14, 2 },
+    [E_MAGE]        = { 8,  58, 10, 1 },
     [E_BOSS]        = { 150, 58, 24, 2 },
 };
 
@@ -63,7 +63,7 @@ int EnemySpawn(EnemyType type, Vector2 pos, int roomId, bool elite)
         e->radius = s->radius;
         e->speed = s->speed * (1.0f + (diff - 1.0f) * 0.15f);
         e->maxHp = (int)ceilf(s->hp * diff);
-        e->damage = s->damage + (G.floor >= 4 ? 1 : 0) + (G.floor >= 9 ? 1 : 0);
+        e->damage = s->damage + (G.floor >= 3 ? 1 : 0) + (G.floor >= 8 ? 1 : 0);
         if (type == E_BOSS) e->maxHp = 300 + 160 * (G.floor / BOSS_EVERY - 1);
         if (elite)
         {
@@ -71,6 +71,13 @@ int EnemySpawn(EnemyType type, Vector2 pos, int roomId, bool elite)
             e->radius *= 1.25f;
             e->damage += 1;
             e->speed *= 1.1f;
+        }
+        {
+            const DifficultyDef *d = &DIFFICULTIES[G.difficulty];
+            e->maxHp = (int)ceilf(e->maxHp * d->enemyHp);
+            e->speed *= d->enemySpeed;
+            e->damage += d->enemyDmg;
+            if (e->damage < 1) e->damage = 1;
         }
         e->hp = e->maxHp;
         e->spawnT = 0.5f;
@@ -593,7 +600,12 @@ void EnemiesUpdate(float dt)
         }
 
         Vector2 want = { 0 };
-        if (e->awake)
+        if (e->stun > 0)
+        {
+            e->stun -= dt;
+            if (Chance(dt * 8)) FxSpawn(Vector2Add(e->pos, (Vector2){ RandF(-6, 6), -e->radius * 2 }), (Vector2){ 0, -20 }, 0.4f, 2, YELLOW, FX_SQUARE);
+        }
+        else if (e->awake)
         {
             switch (e->type)
             {
@@ -638,7 +650,7 @@ void EnemiesUpdate(float dt)
         }
 
         // contact avec le joueur
-        if (e->awake && pl->hp > 0)
+        if (e->awake && e->stun <= 0 && pl->hp > 0)
         {
             float d = Vector2Distance(e->pos, pl->pos);
             if (d < e->radius + pl->radius - 2)
@@ -676,53 +688,46 @@ void EnemiesUpdate(float dt)
 // ----------------------------------------------------------------------------
 // Rendu
 // ----------------------------------------------------------------------------
-static void DrawSkeletonSprite(Enemy *e, float scale, Color tint, float bob)
+// sprite animé (bandes de frames 32x32) avec apparition depuis le sol et flash d'impact
+static void DrawEnemySprite(Enemy *e, Texture2D tex, int frame, float scale, Color tint, float yOff)
 {
     float s = 32 * scale;
-    Rectangle src = { 0, 0, e->faceLeft ? -32.0f : 32.0f, 32 };
+    Rectangle src = { frame * 32.0f, 0, e->faceLeft ? -32.0f : 32.0f, 32 };
     float rise = 1.0f;
     if (e->spawnT > 0) rise = 1.0f - e->spawnT / 0.5f;
-    Rectangle dst = { e->pos.x - s / 2, e->pos.y - s * 0.7f + bob + (1 - rise) * s * 0.5f, s, s * rise };
-    DrawTexturePro(A.skeleton, src, dst, (Vector2){ 0 }, 0, Fade2(tint, rise));
+    if (rise < 0) rise = 0;
+    Rectangle dst = { e->pos.x - s / 2, e->pos.y - s * 0.7f + yOff + (1 - rise) * s * 0.5f, s, s * rise };
+    DrawTexturePro(tex, src, dst, (Vector2){ 0 }, 0, Fade2(tint, rise));
     if (e->flash > 0)
     {
         float k = e->flash / 0.12f * (e->type == E_BOSS ? 0.45f : 1.0f);
         BeginBlendMode(BLEND_ADDITIVE);
-        DrawTexturePro(A.skeleton, src, dst, (Vector2){ 0 }, 0, Fade2(WHITE, k));
-        if (e->type != E_BOSS) DrawTexturePro(A.skeleton, src, dst, (Vector2){ 0 }, 0, Fade2(WHITE, k));
+        DrawTexturePro(tex, src, dst, (Vector2){ 0 }, 0, Fade2(WHITE, k));
+        if (e->type != E_BOSS) DrawTexturePro(tex, src, dst, (Vector2){ 0 }, 0, Fade2(WHITE, k));
         EndBlendMode();
     }
 }
 
+static void DrawSkeletonSprite(Enemy *e, float scale, Color tint, float bob)
+{
+    int frame = (e->awake && e->stun <= 0) ? ((int)(e->anim * 6)) % 2 : 0;
+    DrawEnemySprite(e, A.gSkeleton, frame, scale, tint, bob);
+}
+
 static void DrawBat(Enemy *e)
 {
-    float flap = sinf(e->anim * 22);
-    Vector2 c = { e->pos.x, e->pos.y - 10 + sinf(e->anim * 4) * 2 };
-    Color body = e->flash > 0 ? WHITE : (Color){ 70, 40, 90, 255 };
-    Color wing = e->flash > 0 ? WHITE : (Color){ 100, 60, 130, 255 };
-    float wy = flap * 6;
-    float sc = e->radius / 8.0f;
-    DrawTriangle((Vector2){ c.x - 2 * sc, c.y }, (Vector2){ c.x - 13 * sc, c.y - 4 * sc + wy }, (Vector2){ c.x - 8 * sc, c.y + 4 * sc }, wing);
-    DrawTriangle((Vector2){ c.x + 2 * sc, c.y }, (Vector2){ c.x + 8 * sc, c.y + 4 * sc }, (Vector2){ c.x + 13 * sc, c.y - 4 * sc + wy }, wing);
-    DrawCircleV(c, 5 * sc, body);
-    DrawTriangle((Vector2){ c.x - 4 * sc, c.y - 3 * sc }, (Vector2){ c.x - 2 * sc, c.y - 3 * sc }, (Vector2){ c.x - 4 * sc, c.y - 8 * sc }, body);
-    DrawTriangle((Vector2){ c.x + 2 * sc, c.y - 3 * sc }, (Vector2){ c.x + 4 * sc, c.y - 3 * sc }, (Vector2){ c.x + 4 * sc, c.y - 8 * sc }, body);
-    DrawRectangle((int)(c.x - 3 * sc), (int)(c.y - 1), 2, 2, RED);
-    DrawRectangle((int)(c.x + 1 * sc), (int)(c.y - 1), 2, 2, RED);
+    int frame = ((int)(e->anim * 10)) % 2;
+    float scale = e->radius / 8.0f;
+    DrawEnemySprite(e, A.gBat, frame, scale, WHITE, -4 + sinf(e->anim * 4) * 2);
 }
 
 static void DrawSlime(Enemy *e)
 {
-    float squash = (e->stateTime > 0) ? 0.25f * sinf(e->stateTime / 0.35f * PI) : 0.06f * sinf(e->anim * 5);
-    float rw = e->radius * (1.0f + squash * 0.6f), rh = e->radius * (0.85f - squash);
+    // frame écrasée au moment du bond
+    int frame = (e->stateTime > 0.2f || (e->stateTime <= 0 && sinf(e->anim * 5) > 0.6f)) ? 1 : 0;
     float lift = (e->stateTime > 0) ? sinf(e->stateTime / 0.35f * PI) * 6 : 0;
-    Color c = e->flash > 0 ? WHITE : (Color){ 90, 210, 100, 220 };
-    if (e->elite) c = e->flash > 0 ? WHITE : (Color){ 230, 200, 70, 230 };
-    DrawEllipse((int)e->pos.x, (int)(e->pos.y - rh * 0.6f - lift), rw, rh, c);
-    DrawEllipse((int)(e->pos.x - rw * 0.35f), (int)(e->pos.y - rh * 1.0f - lift), rw * 0.25f, rh * 0.2f, Fade2(WHITE, 0.6f));
-    int ex = e->faceLeft ? -1 : 1;
-    DrawRectangle((int)(e->pos.x + ex * rw * 0.2f - 3), (int)(e->pos.y - rh * 0.8f - lift), 2, 3, (Color){ 20, 40, 20, 255 });
-    DrawRectangle((int)(e->pos.x + ex * rw * 0.2f + 2), (int)(e->pos.y - rh * 0.8f - lift), 2, 3, (Color){ 20, 40, 20, 255 });
+    float scale = e->radius / 11.0f;
+    DrawEnemySprite(e, e->elite ? A.gSlimeGold : A.gSlime, frame, scale, WHITE, e->radius * 0.5f - lift);
 }
 
 static void DrawBossExtras(Enemy *e, float scale)
@@ -869,6 +874,14 @@ void EnemiesDraw(int layer)
             }
             default: break;
         }
+
+        // étourdi
+        if (e->stun > 0 && e->type != E_BRUTE)
+            for (int k = 0; k < 3; k++)
+            {
+                Vector2 st = Vector2Add(e->pos, (Vector2){ cosf(G.time * 6 + k * 2.1f) * 10, -e->radius * 2.4f + sinf(G.time * 6 + k * 2.1f) * 3 });
+                DrawPoly(st, 4, 2.5f, G.time * 200, YELLOW);
+            }
 
         // sommeil
         if (!e->awake && e->spawnT <= 0 && e->type != E_BAT)

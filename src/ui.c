@@ -119,37 +119,15 @@ static void DrawVignette(Color c, float strength)
 // ----------------------------------------------------------------------------
 // Icônes HUD
 // ----------------------------------------------------------------------------
-static void IconCoin(float x, float y, float s)
+static void IconTex(Texture2D tex, int frame, float x, float y, float s)
 {
-    DrawCircleV((Vector2){ x, y }, 7 * s, (Color){ 220, 160, 30, 255 });
-    DrawCircleV((Vector2){ x, y }, 5.5f * s, (Color){ 255, 215, 70, 255 });
-    DrawRectangle((int)(x - 1 * s), (int)(y - 3.5f * s), (int)(2 * s), (int)(7 * s), (Color){ 220, 160, 30, 255 });
+    float sz = 32 * s * 0.62f;
+    DrawTexturePro(tex, (Rectangle){ frame * 32.0f, 0, 32, 32 }, (Rectangle){ x - sz / 2, y - sz / 2, sz, sz }, (Vector2){ 0 }, 0, WHITE);
 }
-
-static void IconKey(float x, float y, float s)
-{
-    Color c = { 255, 210, 70, 255 };
-    DrawRing((Vector2){ x - 4 * s, y }, 2.5f * s, 5 * s, 0, 360, 16, c);
-    DrawRectangle((int)x, (int)(y - 1.5f * s), (int)(10 * s), (int)(3 * s), c);
-    DrawRectangle((int)(x + 7 * s), (int)y, (int)(2.5f * s), (int)(5 * s), c);
-    DrawRectangle((int)(x + 3 * s), (int)y, (int)(2.5f * s), (int)(4 * s), c);
-}
-
-static void IconBomb(float x, float y, float s)
-{
-    DrawCircleV((Vector2){ x, y + 1 * s }, 6.5f * s, (Color){ 50, 50, 64, 255 });
-    DrawCircleV((Vector2){ x - 2 * s, y - 1 * s }, 2 * s, (Color){ 150, 150, 170, 255 });
-    DrawLineEx((Vector2){ x + 3 * s, y - 4 * s }, (Vector2){ x + 6 * s, y - 8 * s }, 2 * s, (Color){ 180, 140, 90, 255 });
-    DrawCircleV((Vector2){ x + 6.5f * s, y - 8.5f * s }, 1.5f * s, (Color){ 255, 200, 60, 255 });
-}
-
-static void IconPotion(float x, float y, float s)
-{
-    DrawRectangle((int)(x - 2.5f * s), (int)(y - 9 * s), (int)(5 * s), (int)(5 * s), (Color){ 200, 200, 220, 255 });
-    DrawCircleV((Vector2){ x, y }, 6.5f * s, (Color){ 220, 220, 240, 255 });
-    DrawCircleV((Vector2){ x, y + 0.5f * s }, 5.2f * s, (Color){ 230, 40, 70, 255 });
-    DrawCircleV((Vector2){ x - 2 * s, y - 2 * s }, 1.4f * s, (Color){ 255, 210, 220, 255 });
-}
+static void IconCoin(float x, float y, float s) { IconTex(A.gCoin, ((int)(G.realTime * 6)) % 4, x, y, s * 1.3f); }
+static void IconKey(float x, float y, float s) { IconTex(A.gKey, 0, x + 4 * s, y, s); }
+static void IconBomb(float x, float y, float s) { IconTex(A.gBomb, 0, x, y, s); }
+static void IconPotion(float x, float y, float s) { IconTex(A.gPotion, 0, x, y, s); }
 
 static void DrawHearts(float x, float y)
 {
@@ -346,6 +324,11 @@ void UIDrawHUD(void)
     ix += S(70);
     IconPotion(ix, ry, isc);  DrawTextShadow(TextFormat("%d", p->potions), (int)(ix + S(16)), (int)(ry - fs / 2), fs, (Color){ 255, 140, 160, 255 });
     ix += S(70);
+    if (p->shield > 0)
+    {
+        DrawRing((Vector2){ ix + S(110), ry }, S(8), S(11), 0, 360, 20, (Color){ 120, 170, 255, 255 });
+        DrawTextShadow(TextFormat("%d", p->shield), (int)(ix + S(126)), (int)(ry - fs / 2), fs, (Color){ 140, 190, 255, 255 });
+    }
     if (p->keys > 0 || G.world.stairsOpen)
     {
         IconKey(ix - S(4), ry, isc);
@@ -357,8 +340,22 @@ void UIDrawHUD(void)
         DrawRectangle((int)(ix - S(12)), (int)(ry - S(12)), S(46), S(24), (Color){ 0, 0, 0, 140 });
     }
 
+    // arme équipée
+    {
+        const WeaponDef *wd = &WEAPONS[p->weapon];
+        float bx = S(20), by = sh - S(120);
+        Rectangle box = { bx, by, S(84), S(84) };
+        DrawRectangleRec(box, (Color){ 10, 8, 18, 200 });
+        DrawRectangleLinesEx(box, 2, wd->color);
+        DrawWeaponIcon(p->weapon, (Vector2){ bx + S(42), by + S(42) }, U() * 1.0f, 0, WHITE);
+        float k = PlayerAtkCd() > 0 ? p->atkCd / PlayerAtkCd() : 0;
+        if (k > 0) DrawRectangle((int)bx, (int)(by + S(84) * (1 - k)), S(84), (int)(S(84) * k), (Color){ 0, 0, 0, 120 });
+        DrawTextShadow(wd->name, (int)(bx + S(96)), (int)(by + S(20)), S(22), wd->color);
+        DrawTextShadow(TextFormat("Degats %d", PlayerWeaponDamage()), (int)(bx + S(96)), (int)(by + S(50)), S(17), (Color){ 200, 195, 215, 255 });
+    }
+
     // étage + chrono
-    const char *fl = TextFormat("ETAGE %d  -  %s", G.floor, BiomeName(G.world.biome));
+    const char *fl = TextFormat("ETAGE %d  -  %s  (%s)", G.floor, BiomeName(G.world.biome), DIFFICULTIES[G.difficulty].name);
     DrawTextCentered(fl, sw / 2, S(14), S(22), (Color){ 220, 215, 235, 255 });
     int mins = (int)(G.runTime / 60), secs = (int)G.runTime % 60;
     DrawTextCentered(TextFormat("%02d:%02d   %d kills", mins, secs, G.kills), sw / 2, S(42), S(18), (Color){ 160, 155, 180, 255 });
@@ -438,8 +435,9 @@ void UIDrawTitle(void)
     // chevalier animé
     float kb = sinf(t * 3) * S(6);
     float ks = U() * 2.6f;
-    DrawTextureEx(A.knight, (Vector2){ sw / 2 - 16 * ks - S(380), ty + S(10) + kb }, 0, ks, WHITE);
-    DrawTextureEx(A.skeleton, (Vector2){ sw / 2 - 16 * ks + S(380), ty + S(10) - kb }, 0, ks, WHITE);
+    int kf = ((int)(t * 5)) % 4, sf = ((int)(t * 4)) % 2;
+    DrawTexturePro(A.gKnight, (Rectangle){ kf * 32.0f, 0, 32, 32 }, (Rectangle){ sw / 2 - 16 * ks - S(380), ty + S(10) + kb, 32 * ks, 32 * ks }, (Vector2){ 0 }, 0, WHITE);
+    DrawTexturePro(A.gSkeleton, (Rectangle){ sf * 32.0f, 0, -32, 32 }, (Rectangle){ sw / 2 - 16 * ks + S(380), ty + S(10) - kb, 32 * ks, 32 * ks }, (Vector2){ 0 }, 0, WHITE);
 
     DrawTextCentered("KNIGHT MAZE", sw / 2, ty, S(104), (Color){ 235, 230, 250, 255 });
     DrawTextCentered("LA DESCENTE", sw / 2, ty + S(112), S(48), GOLDC);
@@ -448,6 +446,9 @@ void UIDrawTitle(void)
     const char *items[4] = { "Nouvelle partie", "Records", "Commandes", "Quitter" };
     DrawMenu(items, 4, G.menuSel, 0.56f);
 
+    int nUnlocked = 0;
+    for (int i = 0; i < W_COUNT; i++) if (WeaponUnlocked((WeaponId)i)) nUnlocked++;
+    DrawTextCentered(TextFormat("Armes debloquees : %d / %d", nUnlocked, W_COUNT), sw / 2, sh - S(98), S(20), (Color){ 180, 200, 255, 255 });
     if (G.scoreCount > 0)
         DrawTextCentered(TextFormat("Meilleur score : %d  (etage %d)", G.scores[0].score, G.scores[0].floor), sw / 2, sh - S(70), S(20), (Color){ 200, 190, 140, 255 });
     DrawTextCentered("F11 plein ecran   F2 musique on/off", sw / 2, sh - S(40), S(16), (Color){ 130, 125, 150, 255 });
@@ -461,10 +462,10 @@ static void DrawBuild(Rectangle r)
     int fs = S(18), lh = S(26);
     DrawTextShadow("TON CHEVALIER", x, y, S(22), GOLDC);
     y += S(36);
-    DrawTextShadow(TextFormat("Niveau %d", p->level), x, y, fs, WHITE); y += lh;
-    DrawTextShadow(TextFormat("Degats : %d   Critique : %d%%", p->damage, (int)(p->crit * 100)), x, y, fs, WHITE); y += lh;
-    DrawTextShadow(TextFormat("Vitesse : %d   Portee : %d", (int)p->speed, (int)p->range), x, y, fs, WHITE); y += lh;
-    DrawTextShadow(TextFormat("Cadence : %.2fs   Dash : %.2fs", p->atkCdMax, p->dashCdMax), x, y, fs, WHITE); y += lh;
+    DrawTextShadow(TextFormat("Niveau %d   Arme : %s", p->level, WEAPONS[p->weapon].name), x, y, fs, WHITE); y += lh;
+    DrawTextShadow(TextFormat("Degats : %d   Critique : %d%%", PlayerWeaponDamage(), (int)((p->crit + WEAPONS[p->weapon].critAdd) * 100)), x, y, fs, WHITE); y += lh;
+    DrawTextShadow(TextFormat("Vitesse : %d   Portee : %d", (int)p->speed, (int)PlayerReach()), x, y, fs, WHITE); y += lh;
+    DrawTextShadow(TextFormat("Cadence : %.2fs   Dash : %.2fs", PlayerAtkCd(), p->dashCdMax), x, y, fs, WHITE); y += lh;
     DrawTextShadow(TextFormat("Vision : %.1f   Or total : %d", p->vision, G.goldTotal), x, y, fs, WHITE); y += lh + S(8);
     DrawTextShadow("Ameliorations :", x, y, fs, GOLDC); y += lh;
     bool any = false;
@@ -572,7 +573,7 @@ static void DrawRunStats(int y)
     DrawTextCentered(TextFormat("Ennemis vaincus : %d", G.kills), sw / 2, y, fs, WHITE); y += lh;
     DrawTextCentered(TextFormat("Niveau : %d    Or : %d", G.player.level, G.goldTotal), sw / 2, y, fs, WHITE); y += lh;
     DrawTextCentered(TextFormat("Temps : %02d:%02d", mins, secs), sw / 2, y, fs, WHITE); y += lh;
-    DrawTextCentered(TextFormat("SCORE : %d", G.score), sw / 2, y, S(34), GOLDC); y += lh + S(8);
+    DrawTextCentered(TextFormat("SCORE : %d  (%s)", G.score, DIFFICULTIES[G.difficulty].name), sw / 2, y, S(34), GOLDC); y += lh + S(8);
     if (G.newRecord) DrawTextCentered("NOUVEAU RECORD !", sw / 2, y, S(24), (Color){ 120, 255, 170, (unsigned char)(180 + 75 * sinf(G.realTime * 8)) });
     else if (G.lastScoreRank >= 0) DrawTextCentered(TextFormat("Classement : #%d", G.lastScoreRank + 1), sw / 2, y, S(22), (Color){ 200, 200, 220, 255 });
 }
@@ -617,9 +618,9 @@ void UIDrawScores(void)
     Rectangle r = { sw / 2.0f - S(420), sh * 0.2f, S(840), sh * 0.66f };
     DrawPanel(r);
     int fs = S(22), y = (int)r.y + S(24);
-    int cols[6] = { (int)r.x + S(40), (int)r.x + S(110), (int)r.x + S(290), (int)r.x + S(420), (int)r.x + S(540), (int)r.x + S(680) };
-    const char *hdr[6] = { "#", "Score", "Etage", "Kills", "Niveau", "Temps" };
-    for (int i = 0; i < 6; i++) DrawTextShadow(hdr[i], cols[i], y, fs, GOLDC);
+    int cols[7] = { (int)r.x + S(30), (int)r.x + S(80), (int)r.x + S(220), (int)r.x + S(400), (int)r.x + S(500), (int)r.x + S(610), (int)r.x + S(720) };
+    const char *hdr[7] = { "#", "Score", "Difficulte", "Etage", "Kills", "Niveau", "Temps" };
+    for (int i = 0; i < 7; i++) DrawTextShadow(hdr[i], cols[i], y, fs, GOLDC);
     y += S(40);
     if (G.scoreCount == 0) DrawTextCentered("Aucune partie enregistree. A toi de jouer !", sw / 2, y + S(40), fs, LIGHTGRAY);
     for (int i = 0; i < G.scoreCount; i++)
@@ -628,10 +629,11 @@ void UIDrawScores(void)
         Color c = (i == 0) ? GOLDC : (i < 3 ? (Color){ 220, 220, 235, 255 } : (Color){ 170, 165, 190, 255 });
         DrawTextShadow(TextFormat("%d", i + 1), cols[0], y, fs, c);
         DrawTextShadow(TextFormat("%d%s", s->score, s->won ? " *" : ""), cols[1], y, fs, c);
-        DrawTextShadow(TextFormat("%d", s->floor), cols[2], y, fs, c);
-        DrawTextShadow(TextFormat("%d", s->kills), cols[3], y, fs, c);
-        DrawTextShadow(TextFormat("%d", s->level), cols[4], y, fs, c);
-        DrawTextShadow(TextFormat("%02d:%02d", (int)(s->time / 60), (int)s->time % 60), cols[5], y, fs, c);
+        DrawTextShadow(DIFFICULTIES[s->difficulty].name, cols[2], y, fs, DIFFICULTIES[s->difficulty].color);
+        DrawTextShadow(TextFormat("%d", s->floor), cols[3], y, fs, c);
+        DrawTextShadow(TextFormat("%d", s->kills), cols[4], y, fs, c);
+        DrawTextShadow(TextFormat("%d", s->level), cols[5], y, fs, c);
+        DrawTextShadow(TextFormat("%02d:%02d", (int)(s->time / 60), (int)s->time % 60), cols[6], y, fs, c);
         y += S(38);
     }
     DrawTextCentered("* = Roi Squelette vaincu        [Echap] retour", sw / 2, (int)(r.y + r.height + S(20)), S(18), GRAY);
@@ -675,6 +677,8 @@ void UIDrawHelp(void)
         "  niveaux donnent des ameliorations au choix.",
         "- Le Roi Squelette attend a l'etage 5.",
         "- La lave de son antre brule.",
+        "- Armes : debloque-les par tes exploits ou trouve-",
+        "  les dans le donjon (tresors, elites, marchand).",
     };
     for (size_t i = 0; i < sizeof(left) / sizeof(left[0]); i++)
     {
@@ -687,4 +691,88 @@ void UIDrawHelp(void)
         DrawTextShadow(right[i], x2, y + (int)i * lh, hdr ? S(22) : fs, hdr ? GOLDC : (Color){ 220, 215, 235, 255 });
     }
     DrawTextCentered("[Echap] retour", sw / 2, (int)(r.y + r.height + S(16)), S(18), GRAY);
+}
+
+// ----------------------------------------------------------------------------
+// Choix de l'arme de départ
+// ----------------------------------------------------------------------------
+Rectangle UIWeaponCardRect(int i)
+{
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    float w = S(360), h = S(240), gx = S(24), gy = S(20);
+    float total = 3 * w + 2 * gx;
+    float x = (sw - total) / 2 + (i % 3) * (w + gx);
+    float y = sh * 0.18f + (i / 3) * (h + gy);
+    return (Rectangle){ x, y, w, h };
+}
+
+void UIDrawWeaponSelect(void)
+{
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    DrawRectangle(0, 0, sw, sh, (Color){ 4, 3, 10, 200 });
+    DrawTextCentered("CHOISIS TON ARME", sw / 2, (int)(sh * 0.07f), S(56), GOLDC);
+    for (int i = 0; i < W_COUNT; i++)
+    {
+        const WeaponDef *w = &WEAPONS[i];
+        bool unlocked = WeaponUnlocked((WeaponId)i);
+        bool on = (i == G.menuSel);
+        Rectangle r = UIWeaponCardRect(i);
+        if (on) r.y -= S(6);
+        DrawRectangleRec(r, unlocked ? (Color){ 20, 16, 32, 240 } : (Color){ 12, 10, 16, 240 });
+        DrawRectangleLinesEx(r, on ? 4 : 2, on ? (unlocked ? w->color : (Color){ 120, 110, 130, 255 }) : (Color){ 70, 62, 90, 255 });
+        float cx = r.x + r.width / 2;
+        Vector2 ic = { cx, r.y + S(62) };
+        if (unlocked)
+        {
+            BeginBlendMode(BLEND_ADDITIVE);
+            DrawCircleGradient((int)ic.x, (int)ic.y, S(56), (Color){ w->color.r, w->color.g, w->color.b, 70 }, (Color){ 0, 0, 0, 0 });
+            EndBlendMode();
+        }
+        DrawWeaponIcon((WeaponId)i, ic, U() * 1.5f, on ? sinf(G.realTime * 3) * 6 : 0, unlocked ? WHITE : (Color){ 20, 18, 26, 255 });
+        DrawTextCentered(unlocked ? w->name : "???", (int)cx, (int)(r.y + S(112)), S(26), unlocked ? w->color : GRAY);
+        if (unlocked)
+        {
+            DrawWrapped(w->desc, (Rectangle){ r.x + S(14), r.y + S(146), r.width - S(28), S(40) }, S(16), (Color){ 210, 205, 225, 255 });
+            int dmg = (int)roundf(2 * w->dmgMul) + w->dmgAdd;
+            DrawTextCentered(TextFormat("Degats %d   Portee x%.1f   Vitesse x%.1f", dmg, w->rangeMul, 1.0f / w->cdMul), (int)cx, (int)(r.y + r.height - S(30)), S(15), (Color){ 160, 155, 180, 255 });
+        }
+        else
+        {
+            DrawTextCentered(TextFormat("Verrouille : %s", w->unlockText), (int)cx, (int)(r.y + S(146)), S(16), (Color){ 220, 110, 110, 255 });
+            DrawTextCentered(WeaponUnlockProgress((WeaponId)i), (int)cx, (int)(r.y + S(172)), S(15), (Color){ 180, 175, 200, 255 });
+            DrawTextCentered("ou trouve-la dans le donjon", (int)cx, (int)(r.y + r.height - S(30)), S(14), (Color){ 130, 125, 150, 255 });
+        }
+    }
+    DrawTextCentered("Fleches / souris : choisir    Entree : commencer    Echap : retour", sw / 2, sh - S(36), S(18), GRAY);
+}
+
+// ----------------------------------------------------------------------------
+// Choix de la difficulté
+// ----------------------------------------------------------------------------
+void UIDrawDifficulty(void)
+{
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    DrawRectangle(0, 0, sw, sh, (Color){ 4, 3, 10, 190 });
+    DrawTextCentered("DIFFICULTE", sw / 2, (int)(sh * 0.1f), S(60), GOLDC);
+    for (int i = 0; i < DIFF_COUNT; i++)
+    {
+        const DifficultyDef *d = &DIFFICULTIES[i];
+        Rectangle r = UIMenuItemRect(i, DIFF_COUNT, 0.3f);
+        bool on = (i == G.menuSel);
+        float pulse = 0.6f + 0.4f * sinf(G.realTime * 6);
+        DrawRectangleRec(r, on ? (Color){ 30, 24, 20, 235 } : (Color){ 12, 10, 18, 190 });
+        DrawRectangleLinesEx(r, on ? 3.0f : 1.0f, on ? Fade2(d->color, pulse) : (Color){ 80, 70, 100, 255 });
+        int size = S(30);
+        DrawTextCentered(d->name, (int)(r.x + r.width / 2), (int)(r.y + r.height / 2 - size / 2), size, on ? d->color : (Color){ 210, 205, 225, 255 });
+        if (on)
+        {
+            float ax = r.x - S(24) - sinf(G.realTime * 8) * S(4), ay = r.y + r.height / 2;
+            DrawTriangle((Vector2){ ax, ay - S(10) }, (Vector2){ ax, ay + S(10) }, (Vector2){ ax + S(14), ay }, d->color);
+        }
+    }
+    const DifficultyDef *d = &DIFFICULTIES[G.menuSel];
+    Rectangle last = UIMenuItemRect(DIFF_COUNT - 1, DIFF_COUNT, 0.3f);
+    DrawTextCentered(d->desc, sw / 2, (int)(last.y + last.height + S(40)), S(22), d->color);
+    DrawTextCentered("Les armes se debloquent dans toutes les difficultes.", sw / 2, (int)(last.y + last.height + S(76)), S(17), (Color){ 170, 165, 190, 255 });
+    DrawTextCentered("Entree : continuer    Echap : retour", sw / 2, sh - S(36), S(18), GRAY);
 }

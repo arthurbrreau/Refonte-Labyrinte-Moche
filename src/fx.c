@@ -129,8 +129,8 @@ static void DrawParticle(Particle *p)
         }
         case FX_GHOST:
         {
-            Texture2D tex = p->faceLeft ? A.knightLeft : A.knight;
-            DrawTextureV(tex, (Vector2){ p->pos.x - 16, p->pos.y - 20 }, Fade2(p->color, t * 0.5f));
+            Rectangle src = { 0, 0, p->faceLeft ? -32.0f : 32.0f, 32 };
+            DrawTextureRec(A.gKnight, src, (Vector2){ p->pos.x - 16, p->pos.y - 22 }, Fade2(p->color, t * 0.5f));
             break;
         }
     }

@@ -33,10 +33,21 @@ void GameBanner(const char *title, const char *sub)
 
 float GameDifficulty(void)
 {
-    float d = 1.0f + 0.22f * (G.floor - 1);
+    float d = 1.0f + 0.25f * (G.floor - 1);
     if (G.floor > FINAL_FLOOR) d += 0.08f * (G.floor - FINAL_FLOOR);
     return d;
 }
+
+// ----------------------------------------------------------------------------
+// Niveaux de difficulté
+// ----------------------------------------------------------------------------
+const DifficultyDef DIFFICULTIES[DIFF_COUNT] = {
+    //                 nom           description                                              PV    vit.  nb    dmg  PV  pot score
+    [DIFF_EASY]       = { "Facile",     "4 coeurs, 2 potions. Ennemis faibles et moins nombreux.", 0.70f, 0.90f, 0.75f, -1, 8, 2, 0.5f, { 120, 220, 140, 255 } },
+    [DIFF_NORMAL]     = { "Moyen",      "L'experience prevue. Un vrai defi des le premier etage.", 1.00f, 1.00f, 1.00f,  0, 6, 0, 1.0f, { 255, 210, 80, 255 } },
+    [DIFF_HARD]       = { "Difficile",  "Ennemis plus coriaces, rapides et nombreux. Score x1.5.", 1.35f, 1.10f, 1.25f,  0, 6, 0, 1.5f, { 255, 130, 60, 255 } },
+    [DIFF_IMPOSSIBLE] = { "Impossible", "2 coeurs. Tout frappe fort. Bonne chance. Score x2.5.",    1.70f, 1.20f, 1.45f,  1, 4, 0, 2.5f, { 230, 40, 60, 255 } },
+};
 
 // ----------------------------------------------------------------------------
 // Scores
@@ -46,11 +57,15 @@ void ScoresLoad(void)
     G.scoreCount = 0;
     FILE *f = fopen(SCORES_FILE, "r");
     if (!f) return;
-    ScoreEntry s;
-    int won;
-    while (G.scoreCount < MAX_SCORES && fscanf(f, "%d %d %d %d %f %d", &s.score, &s.floor, &s.kills, &s.level, &s.time, &won) == 6)
+    char line[160];
+    while (G.scoreCount < MAX_SCORES && fgets(line, sizeof(line), f))
     {
+        ScoreEntry s = { 0 };
+        int won = 0, diff = DIFF_NORMAL;
+        int n = sscanf(line, "%d %d %d %d %f %d %d", &s.score, &s.floor, &s.kills, &s.level, &s.time, &won, &diff);
+        if (n < 6) continue;
         s.won = won != 0;
+        s.difficulty = (diff >= 0 && diff < DIFF_COUNT) ? diff : DIFF_NORMAL;
         G.scores[G.scoreCount++] = s;
     }
     fclose(f);
@@ -64,20 +79,21 @@ void ScoresSave(void)
     for (int i = 0; i < G.scoreCount; i++)
     {
         ScoreEntry *s = &G.scores[i];
-        fprintf(f, "%d %d %d %d %.2f %d\n", s->score, s->floor, s->kills, s->level, s->time, s->won ? 1 : 0);
+        fprintf(f, "%d %d %d %d %.2f %d %d\n", s->score, s->floor, s->kills, s->level, s->time, s->won ? 1 : 0, s->difficulty);
     }
     fclose(f);
 }
 
 static int ComputeScore(void)
 {
-    return G.kills * 10 + G.goldTotal * 2 + (G.floor - 1) * 250 + G.bossKills * 1500 + G.player.level * 50 + (G.won ? 2000 : 0);
+    int raw = G.kills * 10 + G.goldTotal * 2 + (G.floor - 1) * 250 + G.bossKills * 1500 + G.player.level * 50 + (G.won ? 2000 : 0);
+    return (int)(raw * DIFFICULTIES[G.difficulty].scoreMul);
 }
 
 static void RecordScore(void)
 {
     G.score = ComputeScore();
-    ScoreEntry e = { G.score, G.floor, G.kills, G.player.level, G.runTime, G.won };
+    ScoreEntry e = { G.score, G.floor, G.kills, G.player.level, G.runTime, G.won, G.difficulty };
     int pos = G.scoreCount;
     for (int i = 0; i < G.scoreCount; i++)
         if (e.score > G.scores[i].score) { pos = i; break; }
@@ -102,7 +118,7 @@ static EnemyType PickEnemyType(void)
     w[E_SKELETON] = 5;
     w[E_BAT] = 2;
     w[E_SLIME] = 2;
-    if (G.floor >= 2) w[E_ARCHER] = 3;
+    w[E_ARCHER] = (G.floor >= 2) ? 3.0f : 1.2f;
     if (G.floor >= 3) w[E_BRUTE] = 1.2f;
     if (G.floor >= 4) { w[E_MAGE] = 1.5f; w[E_BRUTE] = 2.0f; }
     switch (G.world.biome)
@@ -124,8 +140,15 @@ static EnemyType PickEnemyType(void)
     return E_SKELETON;
 }
 
+static int ScaleCount(int count)
+{
+    int n = (int)roundf(count * DIFFICULTIES[G.difficulty].enemyCount);
+    return n < 1 ? 1 : n;
+}
+
 static void SpawnGroup(int roomId, int count)
 {
+    count = ScaleCount(count);
     for (int k = 0; k < count; k++)
     {
         Vector2 p = WorldRandomFloorInRoom(roomId, 1);
@@ -137,6 +160,7 @@ static void SpawnGroup(int roomId, int count)
 // vague d'embuscade : les ennemis surgissent du sol, loin du joueur
 static void SpawnWave(int roomId, int count)
 {
+    count = ScaleCount(count);
     for (int k = 0; k < count; k++)
     {
         Vector2 p = WorldRandomFloorInRoom(roomId, 1);
@@ -149,16 +173,24 @@ static void SpawnWave(int roomId, int count)
 
 static EnemyType PickEliteType(void)
 {
-    if (G.floor <= 1) return E_SKELETON;
-    if (G.floor == 2) return Chance(0.5f) ? E_ARCHER : E_SKELETON;
+    if (G.floor <= 1) { EnemyType o[3] = { E_SKELETON, E_ARCHER, E_SLIME }; return o[RandI(0, 2)]; }
+    if (G.floor == 2) return Chance(0.5f) ? E_ARCHER : E_BRUTE;
     if (G.floor == 3) return E_BRUTE;
     EnemyType opts[4] = { E_BRUTE, E_MAGE, E_SLIME, E_ARCHER };
     return opts[RandI(0, 3)];
 }
 
+// arme au hasard différente de celle du joueur (les armes non débloquées peuvent apparaître : les trouver les débloque)
+static int RandomOtherWeapon(void)
+{
+    int w;
+    do { w = RandI(0, W_COUNT - 1); } while (w == (int)G.player.weapon);
+    return w;
+}
+
 static ShopKind PickShopKind(bool allowKey)
 {
-    float w[SHOP_COUNT] = { 3, 3, 2, 1.5f, 1.5f, allowKey ? 0.8f : 0 };
+    float w[SHOP_COUNT] = { 3, 2.5f, 2, 1.6f, 1.6f, allowKey ? 1.2f : 0, 1.4f, 1.5f, 2.0f, G.floor >= 2 ? 1.0f : 0 };
     float total = 0;
     for (int i = 0; i < SHOP_COUNT; i++) total += w[i];
     float r = RandF(0, total);
@@ -172,8 +204,61 @@ static ShopKind PickShopKind(bool allowKey)
 
 static int ShopPrice(ShopKind k)
 {
-    static const int base[SHOP_COUNT] = { 15, 12, 8, 45, 55, 60 };
+    static const int base[SHOP_COUNT] = { 12, 10, 8, 38, 45, 45, 32, 30, 18, 12 };
     return (int)(base[k] * (1.0f + 0.12f * (G.floor - 1)));
+}
+
+// remplit la boutique : 4 articles différents
+static void StockShop(int roomId)
+{
+    World *w = &G.world;
+    Room *r = &w->rooms[roomId];
+    bool allowKey = !w->stairsOpen && G.player.keys == 0 && Chance(0.6f);
+    ShopKind used[4];
+    for (int k = 0; k < 4; k++)
+    {
+        ShopKind kind;
+        int tries = 0;
+        bool dup;
+        do
+        {
+            kind = PickShopKind(allowKey);
+            dup = false;
+            for (int j = 0; j < k; j++) if (used[j] == kind) dup = true;
+        } while (dup && ++tries < 40);
+        used[k] = kind;
+        Pickup *p = PickupSpawn(PK_SHOP, TileCenter(r->x + r->w / 2 - 3 + k * 2, r->y + r->h / 2 + 1), 0);
+        if (p)
+        {
+            p->shopKind = kind;
+            p->price = ShopPrice(kind);
+            if (kind == SHOP_WEAPON) p->value = RandomOtherWeapon();
+        }
+    }
+}
+
+void GameRestockShop(void)
+{
+    if (G.world.shopRoom < 0) return;
+    for (int i = 0; i < MAX_PICKUPS; i++)
+        if (G.pickups[i].active && G.pickups[i].type == PK_SHOP)
+        {
+            FxBurst(G.pickups[i].pos, 10, 80, 0.4f, 6, (Color){ 140, 120, 180, 255 }, FX_SMOKE);
+            G.pickups[i].active = false;
+        }
+    StockShop(G.world.shopRoom);
+}
+
+void GameRevealMap(void)
+{
+    World *w = &G.world;
+    for (int y = 1; y < MAP_H - 1; y++)
+        for (int x = 1; x < MAP_W - 1; x++)
+        {
+            if (w->tiles[y][x] == T_WALL || w->tiles[y][x] == T_CRACKED) continue;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) w->explored[y + dy][x + dx] = 1;
+        }
 }
 
 static void PopulateFloor(void)
@@ -194,11 +279,10 @@ static void PopulateFloor(void)
                 break;
             case ROOM_COMBAT:
             {
-                int n = 1 + (r->w * r->h) / 34 + G.floor / 2 + RandI(-1, 1);
-                if (G.floor == 1) n -= 1;
-                if (n < 2) n = 2;
+                int n = 2 + (r->w * r->h) / 32 + G.floor / 2 + RandI(-1, 1);
+                if (n < 3) n = 3;
                 if (n > 12) n = 12;
-                if (G.floor >= 2 && Chance(0.22f))
+                if (Chance(G.floor >= 2 ? 0.25f : 0.12f))
                 {
                     r->waves = 1 + (G.floor >= 6 ? 1 : 0);
                     n = n * 2 / 3 + 1;
@@ -217,31 +301,15 @@ static void PopulateFloor(void)
             case ROOM_TREASURE:
                 PickupSpawn(PK_RELIC, center, 0);
                 PickupSpawn(PK_CHEST, Vector2Add(center, (Vector2){ 0, 40 }), 0);
+                if (Chance(0.6f)) PickupSpawn(PK_WEAPON, Vector2Add(center, (Vector2){ 48, 0 }), RandomOtherWeapon());
                 if (Chance(0.6f)) SpawnGroup(i, 2 + G.floor / 2);
                 else r->cleared = true;
                 break;
             case ROOM_SHOP:
-            {
-                bool allowKey = !w->stairsOpen && Chance(0.5f);
-                ShopKind used[3];
-                for (int k = 0; k < 3; k++)
-                {
-                    ShopKind kind;
-                    int tries = 0;
-                    bool dup;
-                    do
-                    {
-                        kind = PickShopKind(allowKey);
-                        dup = false;
-                        for (int j = 0; j < k; j++) if (used[j] == kind) dup = true;
-                    } while (dup && ++tries < 30);
-                    used[k] = kind;
-                    Pickup *p = PickupSpawn(PK_SHOP, TileCenter(r->x + r->w / 2 - 2 + k * 2, r->y + r->h / 2 + 1), 0);
-                    if (p) { p->shopKind = kind; p->price = ShopPrice(kind); }
-                }
+                StockShop(i);
+                PickupSpawn(PK_MERCHANT, TileCenter(r->x + r->w / 2, r->y + 1), 0);
                 r->cleared = true;
                 break;
-            }
             case ROOM_STAIRS:
                 SpawnGroup(i, 2 + G.floor / 2);
                 break;
@@ -326,6 +394,96 @@ static void LoadFloor(void)
     if (boss) GameMessage("Un grondement sourd fait trembler les murs...", (Color){ 255, 120, 90, 255 });
     else if (G.floor == 1) GameMessage("Trouve la cle (elite au crane dore) puis l'escalier.", (Color){ 230, 230, 255, 255 });
     MusicSwitch(&A.musicGame);
+    if (!G.bot && G.floor > G.progress.bestFloor) G.progress.bestFloor = G.floor;
+    ProgressCheckUnlocks();
+    ProgressSave();
+}
+
+// ----------------------------------------------------------------------------
+// Progression permanente : armes débloquées
+// ----------------------------------------------------------------------------
+#define PROGRESS_FILE "progress.txt"
+
+bool WeaponUnlocked(WeaponId w) { return (G.progress.unlocked >> w) & 1u; }
+
+static void ProgressLoad(void)
+{
+    memset(&G.progress, 0, sizeof(G.progress));
+    G.progress.unlocked = 1u << W_SWORD;
+    G.progress.lastDifficulty = DIFF_NORMAL;
+    // première fois : on reprend le meilleur étage des records existants
+    for (int i = 0; i < G.scoreCount; i++)
+        if (G.scores[i].floor > G.progress.bestFloor) G.progress.bestFloor = G.scores[i].floor;
+    FILE *f = fopen(PROGRESS_FILE, "r");
+    if (!f) { if (G.progress.bestFloor >= 2) G.progress.unlocked |= 1u << W_DAGGERS; if (G.progress.bestFloor >= 4) G.progress.unlocked |= 1u << W_HAMMER; return; }
+    Progress p = { 0 };
+    p.lastDifficulty = DIFF_NORMAL;
+    if (fscanf(f, "%u %d %d %d %d %d %d %d", &p.unlocked, &p.totalKills, &p.totalElites, &p.bestFloor, &p.bossKills, &p.runs, &p.lastWeapon, &p.lastDifficulty) >= 6)
+    {
+        G.progress = p;
+        G.progress.unlocked |= 1u << W_SWORD;
+        if (G.progress.lastWeapon < 0 || G.progress.lastWeapon >= W_COUNT) G.progress.lastWeapon = 0;
+        if (G.progress.lastDifficulty < 0 || G.progress.lastDifficulty >= DIFF_COUNT) G.progress.lastDifficulty = DIFF_NORMAL;
+    }
+    fclose(f);
+}
+
+void ProgressSave(void)
+{
+    if (G.bot) return;
+    FILE *f = fopen(PROGRESS_FILE, "w");
+    if (!f) return;
+    Progress *p = &G.progress;
+    fprintf(f, "%u %d %d %d %d %d %d %d\n", p->unlocked, p->totalKills, p->totalElites, p->bestFloor, p->bossKills, p->runs, p->lastWeapon, p->lastDifficulty);
+    fclose(f);
+}
+
+void WeaponUnlock(WeaponId w, bool announce)
+{
+    if (WeaponUnlocked(w)) return;
+    G.progress.unlocked |= 1u << w;
+    ProgressSave();
+    if (announce)
+    {
+        GameBanner("NOUVELLE ARME DEBLOQUEE", TextFormat("%s - %s", WEAPONS[w].name, WEAPONS[w].desc));
+        PlaySfx(SFX_LEVELUP, 1.0f, 0);
+    }
+}
+
+static bool UnlockConditionMet(WeaponId w)
+{
+    Progress *p = &G.progress;
+    switch (w)
+    {
+        case W_SWORD:   return true;
+        case W_DAGGERS: return p->bestFloor >= 2;
+        case W_SPEAR:   return p->totalKills >= 100;
+        case W_AXE:     return p->totalElites >= 3;
+        case W_HAMMER:  return p->bestFloor >= 4;
+        case W_BOW:     return p->bossKills >= 1;
+        default:        return false;
+    }
+}
+
+const char *WeaponUnlockProgress(WeaponId w)
+{
+    Progress *p = &G.progress;
+    switch (w)
+    {
+        case W_DAGGERS: return TextFormat("Record d'etage : %d / 2", p->bestFloor);
+        case W_SPEAR:   return TextFormat("Ennemis vaincus : %d / 100", p->totalKills);
+        case W_AXE:     return TextFormat("Elites vaincus : %d / 3", p->totalElites);
+        case W_HAMMER:  return TextFormat("Record d'etage : %d / 4", p->bestFloor);
+        case W_BOW:     return TextFormat("Rois vaincus : %d / 1", p->bossKills);
+        default:        return "";
+    }
+}
+
+void ProgressCheckUnlocks(void)
+{
+    if (G.bot) return;
+    for (int w = 0; w < W_COUNT; w++)
+        if (!WeaponUnlocked((WeaponId)w) && UnlockConditionMet((WeaponId)w)) WeaponUnlock((WeaponId)w, G.state == ST_PLAYING);
 }
 
 // ----------------------------------------------------------------------------
@@ -334,6 +492,14 @@ static void LoadFloor(void)
 void GameStartRun(void)
 {
     PlayerReset(&G.player);
+    if (G.progress.lastWeapon >= 0 && G.progress.lastWeapon < W_COUNT && WeaponUnlocked((WeaponId)G.progress.lastWeapon))
+        G.player.weapon = (WeaponId)G.progress.lastWeapon;
+    if (!G.bot) G.progress.runs++;
+    {
+        const DifficultyDef *d = &DIFFICULTIES[G.difficulty];
+        G.player.hp = G.player.maxHp = d->startHp;
+        G.player.potions = d->startPotions;
+    }
     G.floor = 1;
     G.runTime = 0;
     G.kills = 0;
@@ -381,12 +547,15 @@ void GameOnEnemyKilled(int idx)
 
     if (!e->summoned)
     {
-        if (Chance(0.4f)) PickupBurst(PK_GOLD, e->pos, RandI(1, 2) + G.floor / 3);
+        if (Chance(0.6f)) PickupBurst(PK_GOLD, e->pos, RandI(1, 3) + G.floor / 2);
         if (Chance(0.05f)) PickupBurst(PK_HEART, e->pos, 2);
         if (Chance(0.03f)) PickupBurst(PK_BOMB, e->pos, 1);
     }
+    if (!G.bot) G.progress.totalKills++;
     if (e->elite)
     {
+        if (!G.bot) G.progress.totalElites++;
+        if (Chance(0.25f)) PickupBurst(PK_WEAPON, e->pos, RandomOtherWeapon());
         for (int k = 0; k < 5; k++) PickupBurst(PK_GOLD, e->pos, RandI(2, 4));
         if (e->roomId == G.world.eliteRoom && !G.world.stairsOpen)
         {
@@ -407,6 +576,7 @@ void GameOnEnemyKilled(int idx)
             }
 
     if (e->type == E_BOSS) GameOnBossKilled();
+    ProgressCheckUnlocks();
 }
 
 void GameOnRoomCleared(int roomId)
@@ -417,6 +587,7 @@ void GameOnRoomCleared(int roomId)
     Vector2 c = TileCenter(r->x + r->w / 2, r->y + r->h / 2);
     if (r->type == ROOM_COMBAT || r->type == ROOM_STAIRS)
     {
+        for (int k = 0; k < RandI(2, 4); k++) PickupBurst(PK_GOLD, c, RandI(1, 3) + G.floor / 2);
         if (Chance(0.45f)) DropLoot(c, 1.0f);
         GameMessage("Salle nettoyee !", (Color){ 160, 255, 160, 255 });
     }
@@ -428,6 +599,7 @@ void GameOnBossKilled(void)
     Enemy *b = &G.enemies[G.bossIndex];
     G.bossKills++;
     G.bossIndex = -1;
+    if (!G.bot) { G.progress.bossKills++; ProgressCheckUnlocks(); ProgressSave(); }
     FxShake(14);
     FxHitstop(0.4f);
     PlaySfx(SFX_JINGLE, 1.0f, 0);
@@ -545,6 +717,8 @@ void GameBoot(void)
     G.screenScale = 2;
     PlayerReset(&G.player);
     ScoresLoad();
+    ProgressLoad();
+    G.difficulty = (Difficulty)G.progress.lastDifficulty;
     SetupTitle();
 }
 
@@ -590,6 +764,13 @@ static void UpdateRooms(float dt)
                 if (room->type == ROOM_BOSS) BossIntro();
             }
         }
+    }
+    else if (!WorldInsideRoom(G.activeRoom, p->pos, 0))
+    {
+        // le joueur est sorti d'une salle verrouillée (portail...) : on rouvre les grilles.
+        // La salle reste à nettoyer et se refermera à son retour.
+        WorldUnlockRoom(G.activeRoom);
+        G.activeRoom = -1;
     }
     else if (EnemiesAliveInRoom(G.activeRoom) == 0 && w->rooms[G.activeRoom].waves > 0)
     {
@@ -658,6 +839,7 @@ static void UpdatePlaying(float dt)
         if (G.deathT <= 0)
         {
             RecordScore();
+            ProgressSave();
             G.state = ST_GAMEOVER;
             G.stateT = 0;
             G.menuSel = 0;
@@ -768,7 +950,13 @@ void GameUpdate(float dt)
             WorldUpdateLight(dt);
             FxUpdate(dt);
             int pick = UIMenuInput(4, &G.menuSel, 0.56f);
-            if (pick == 0) { PlaySfx(SFX_CONFIRM, 1.0f, 0); GameStartRun(); }
+            if (pick == 0)
+            {
+                PlaySfx(SFX_CONFIRM, 1.0f, 0);
+                G.state = ST_DIFFICULTY;
+                G.stateT = 0;
+                G.menuSel = G.progress.lastDifficulty;
+            }
             else if (pick == 1) { PlaySfx(SFX_CONFIRM, 1.0f, 0); G.state = ST_SCORES; G.stateT = 0; }
             else if (pick == 2) { PlaySfx(SFX_CONFIRM, 1.0f, 0); G.prevState = ST_TITLE; G.state = ST_HELP; G.stateT = 0; }
             else if (pick == 3) G.quit = true;
@@ -845,6 +1033,77 @@ void GameUpdate(float dt)
             else if (pick == 1) { RecordScore(); SetupTitle(); }
             break;
         }
+        case ST_DIFFICULTY:
+        {
+            G.titleT += dt;
+            G.time += dt;
+            WorldUpdateLight(dt);
+            if (G.stateT < 0.2f) break;
+            if (IsKeyPressed(KEY_ESCAPE) || (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)))
+            {
+                G.state = ST_TITLE; G.stateT = 0; G.menuSel = 0; PlaySfx(SFX_SELECT, 1.0f, 0);
+                break;
+            }
+            int pick = UIMenuInput(DIFF_COUNT, &G.menuSel, 0.3f);
+            if (pick >= 0)
+            {
+                G.difficulty = (Difficulty)pick;
+                G.progress.lastDifficulty = pick;
+                PlaySfx(SFX_CONFIRM, 1.0f, 0);
+                G.state = ST_WEAPONSELECT;
+                G.stateT = 0;
+                G.menuSel = G.progress.lastWeapon;
+            }
+            break;
+        }
+        case ST_WEAPONSELECT:
+        {
+            G.titleT += dt;
+            G.time += dt;
+            WorldUpdateLight(dt);
+            if (G.stateT < 0.2f) break;
+            int n = W_COUNT, cols = 3, sel = G.menuSel;
+            bool left = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A), right = IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D);
+            bool up = IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W), down = IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S);
+            bool ok = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_E);
+            bool back = IsKeyPressed(KEY_ESCAPE);
+            if (IsGamepadAvailable(0))
+            {
+                left |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_LEFT);
+                right |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT);
+                up |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP);
+                down |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN);
+                ok |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+                back |= IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
+            }
+            if (left) sel = (sel + n - 1) % n;
+            if (right) sel = (sel + 1) % n;
+            if (up) sel = (sel + n - cols) % n;
+            if (down) sel = (sel + cols) % n;
+            for (int i = 0; i < n; i++)
+            {
+                Rectangle r = UIWeaponCardRect(i);
+                if (UIMouseOverRect(r))
+                {
+                    if (GetMouseDelta().x != 0 || GetMouseDelta().y != 0) sel = i;
+                    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { sel = i; ok = true; }
+                }
+            }
+            if (sel != G.menuSel) { G.menuSel = sel; PlaySfx(SFX_SELECT, 1.0f, 0); }
+            if (back) { G.state = ST_DIFFICULTY; G.stateT = 0; G.menuSel = G.difficulty; PlaySfx(SFX_SELECT, 1.0f, 0); break; }
+            if (ok)
+            {
+                if (WeaponUnlocked((WeaponId)G.menuSel))
+                {
+                    G.progress.lastWeapon = G.menuSel;
+                    ProgressSave();
+                    PlaySfx(SFX_CONFIRM, 1.0f, 0);
+                    GameStartRun();
+                }
+                else PlaySfx(SFX_DENY, 1.0f, 0);
+            }
+            break;
+        }
         case ST_SCORES:
         case ST_HELP:
             if (G.state == ST_TITLE || G.prevState == ST_TITLE || G.state == ST_SCORES)
@@ -887,7 +1146,7 @@ void GameDrawWorld(void)
     WorldDraw(view);
     PickupsDraw();
     BombsDraw();
-    bool showPlayer = G.state != ST_TITLE && G.state != ST_SCORES && !(G.state == ST_HELP && G.prevState == ST_TITLE);
+    bool showPlayer = G.state != ST_TITLE && G.state != ST_SCORES && G.state != ST_WEAPONSELECT && G.state != ST_DIFFICULTY && !(G.state == ST_HELP && G.prevState == ST_TITLE);
     if (showPlayer)
     {
         EnemiesDraw(0);
@@ -908,6 +1167,8 @@ void GameDrawUI(void)
     switch (G.state)
     {
         case ST_TITLE: UIDrawTitle(); break;
+        case ST_WEAPONSELECT: UIDrawWeaponSelect(); break;
+        case ST_DIFFICULTY: UIDrawDifficulty(); break;
         case ST_SCORES: UIDrawScores(); break;
         case ST_HELP:
             if (G.prevState == ST_PAUSED) UIDrawHUD();

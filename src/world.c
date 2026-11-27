@@ -762,6 +762,16 @@ void WorldGenerate(World *w, int floor)
     EnsureConnectivity(w);
     PlaceTorches(w);
     ComputeStaticLight(w);
+    // la boutique (lanternes du marchand) et les trésors sont bien éclairés
+    for (int i = 0; i < w->roomCount; i++)
+    {
+        Room *r = &w->rooms[i];
+        float l = (r->type == ROOM_SHOP) ? 0.8f : (r->type == ROOM_TREASURE ? 0.5f : 0.0f);
+        if (l <= 0) continue;
+        for (int y = r->y - 1; y <= r->y + r->h; y++)
+            for (int x = r->x - 1; x <= r->x + r->w; x++)
+                if (w->staticLight[y][x] < l) w->staticLight[y][x] = l;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -929,25 +939,38 @@ static void DrawFloorTile(int x, int y, int px, int py)
     DrawTextureRec(A.floors[WLD->biome], src, (Vector2){ (float)px, (float)py }, WHITE);
 }
 
+static Color BiomeBanner(Biome b)
+{
+    switch (b)
+    {
+        case BIOME_DESERT: return (Color){ 210, 120, 40, 255 };
+        case BIOME_ABYSS:  return (Color){ 40, 130, 170, 255 };
+        case BIOME_HELL:   return (Color){ 190, 30, 30, 255 };
+        default:           return (Color){ 120, 60, 170, 255 };
+    }
+}
+
 static void DrawWallFace(int x, int y, int px, int py, bool cracked)
 {
     Color tint = BiomeWallTint(WLD->biome);
-    // légère variation par tuile
-    float k = 0.88f + (WLD->variant[y][x] % 16) / 100.0f;
+    unsigned char v = WLD->variant[y][x];
+    float k = 0.88f + (v % 16) / 100.0f;
     tint = (Color){ (unsigned char)(tint.r * k), (unsigned char)(tint.g * k), (unsigned char)(tint.b * k), 255 };
     DrawTexture(A.wall, px, py, tint);
-    // bord supérieur
     DrawRectangle(px, py, TILE, 3, BiomeWallTop(WLD->biome));
-    // ombre en bas du mur
     DrawRectangleGradientV(px, py + TILE - 6, TILE, 6, (Color){ 0, 0, 0, 0 }, (Color){ 0, 0, 0, 90 });
-    if (cracked)
-    {
-        Color c = (Color){ 20, 16, 20, 200 };
-        DrawLineEx((Vector2){ px + 10.0f, py + 4.0f }, (Vector2){ px + 15.0f, py + 14.0f }, 1.5f, c);
-        DrawLineEx((Vector2){ px + 15.0f, py + 14.0f }, (Vector2){ px + 11.0f, py + 22.0f }, 1.5f, c);
-        DrawLineEx((Vector2){ px + 15.0f, py + 14.0f }, (Vector2){ px + 23.0f, py + 19.0f }, 1.5f, c);
-        DrawLineEx((Vector2){ px + 11.0f, py + 22.0f }, (Vector2){ px + 14.0f, py + 30.0f }, 1.5f, c);
-    }
+
+    // décor des murs : mousse, fissures, bannières, chaînes
+    int decor = -1;
+    Color dt = WHITE;
+    if (cracked) decor = 1;
+    else if (v % 19 == 0) { decor = 2; dt = BiomeBanner(WLD->biome); }
+    else if (v % 13 == 0 && (WLD->biome == BIOME_CRYPT || WLD->biome == BIOME_ABYSS)) decor = 0;
+    else if (v % 17 == 0) decor = 1;
+    else if (v % 23 == 0) decor = 3;
+    if (decor == 0 && WLD->biome == BIOME_ABYSS) dt = (Color){ 120, 220, 200, 255 };
+    if (decor >= 0)
+        DrawTextureRec(A.gWallDecor, (Rectangle){ decor * 32.0f, 0, 32, 32 }, (Vector2){ (float)px, (float)py }, dt);
 }
 
 static bool IsWallLike(int t) { return t == T_WALL || t == T_CRACKED; }
@@ -955,61 +978,37 @@ static bool IsWallLike(int t) { return t == T_WALL || t == T_CRACKED; }
 static void DrawWallTop(int x, int y, int px, int py, bool cracked)
 {
     Color top = BiomeWallTop(WLD->biome);
-    DrawRectangle(px, py, TILE, TILE, top);
-    Color rim = ColorBrightness(top, 0.35f);
+    // texture de pierres grise, teintée par la couleur du biome
+    Color tint = { (unsigned char)fminf(255, top.r * 1.35f), (unsigned char)fminf(255, top.g * 1.35f), (unsigned char)fminf(255, top.b * 1.35f), 255 };
+    int v = WLD->variant[y][x] % 4;
+    DrawTextureRec(A.gWallTop, (Rectangle){ v * 32.0f, 0, 32, 32 }, (Vector2){ (float)px, (float)py }, tint);
+    Color rim = ColorBrightness(top, 0.45f);
     if (!IsWallLike(WorldTile(x - 1, y))) DrawRectangle(px, py, 2, TILE, rim);
     if (!IsWallLike(WorldTile(x + 1, y))) DrawRectangle(px + TILE - 2, py, 2, TILE, rim);
     if (!IsWallLike(WorldTile(x, y - 1))) DrawRectangle(px, py, TILE, 2, rim);
-    if (cracked) DrawLineEx((Vector2){ px + 8.0f, py + 8.0f }, (Vector2){ px + 24.0f, py + 22.0f }, 1.5f, (Color){ 0, 0, 0, 160 });
+    if (cracked) DrawTextureRec(A.gWallDecor, (Rectangle){ 32, 0, 32, 32 }, (Vector2){ (float)px, (float)py }, WHITE);
 }
 
 static void DrawDoor(int px, int py)
 {
-    Color bar = (Color){ 70, 70, 80, 255 }, hi = (Color){ 140, 140, 155, 255 };
-    DrawRectangle(px, py, TILE, TILE, (Color){ 10, 10, 14, 200 });
-    for (int i = 0; i < 5; i++)
-    {
-        int bx = px + 3 + i * 6;
-        DrawRectangle(bx, py, 3, TILE, bar);
-        DrawRectangle(bx, py, 1, TILE, hi);
-        DrawTriangle((Vector2){ bx - 1.0f, py + TILE - 4.0f }, (Vector2){ bx + 1.5f, py + TILE + 0.0f }, (Vector2){ bx + 4.0f, py + TILE - 4.0f }, bar);
-    }
-    DrawRectangle(px, py + 7, TILE, 3, bar);
-    DrawRectangle(px, py + 20, TILE, 3, bar);
-    DrawRectangle(px, py + 7, TILE, 1, hi);
-    DrawRectangle(px, py + 20, TILE, 1, hi);
+    DrawTexture(A.gDoor, px, py, WHITE);
 }
 
 static void DrawCrate(int px, int py)
 {
-    Color wood = (Color){ 132, 88, 48, 255 }, dark = (Color){ 78, 50, 28, 255 }, light = (Color){ 168, 118, 68, 255 };
     DrawEllipse(px + 16, py + 28, 13, 4, (Color){ 0, 0, 0, 80 });
-    DrawRectangle(px + 4, py + 4, 24, 24, wood);
-    DrawRectangleLines(px + 4, py + 4, 24, 24, dark);
-    DrawRectangle(px + 5, py + 5, 22, 3, light);
-    DrawLineEx((Vector2){ px + 6.0f, py + 26.0f }, (Vector2){ px + 26.0f, py + 6.0f }, 2.5f, dark);
-    DrawRectangle(px + 4, py + 15, 24, 2, dark);
+    DrawTexture(A.gCrate, px, py, WHITE);
 }
 
 static void DrawPot(int px, int py, unsigned char v)
 {
-    Color clay = (v % 2) ? (Color){ 176, 96, 58, 255 } : (Color){ 120, 110, 150, 255 };
-    DrawEllipse(px + 16, py + 28, 10, 3, (Color){ 0, 0, 0, 80 });
-    DrawCircle(px + 16, py + 19, 9, clay);
-    DrawRectangle(px + 12, py + 6, 8, 6, clay);
-    DrawRectangle(px + 11, py + 5, 10, 2, ColorBrightness(clay, -0.3f));
-    DrawCircle(px + 13, py + 16, 3, ColorBrightness(clay, 0.3f));
-    DrawRectangle(px + 8, py + 20, 16, 2, ColorBrightness(clay, -0.25f));
+    DrawEllipse(px + 16, py + 27, 9, 3, (Color){ 0, 0, 0, 80 });
+    DrawTextureRec(A.gPot, (Rectangle){ (v % 2) * 32.0f, 0, 32, 32 }, (Vector2){ (float)px, (float)py }, WHITE);
 }
 
 static void DrawStairs(int px, int py)
 {
-    DrawRectangle(px, py, TILE, TILE, (Color){ 8, 6, 10, 255 });
-    for (int i = 0; i < 4; i++)
-    {
-        unsigned char c = (unsigned char)(110 - i * 26);
-        DrawRectangle(px + 2 + i * 2, py + 2 + i * 7, TILE - 4 - i * 4, 6, (Color){ c, c, (unsigned char)(c + 10), 255 });
-    }
+    DrawTexture(A.gStairs, px, py, WHITE);
     bool usable = WLD->stairsOpen || G.player.keys > 0;
     if (usable)
     {
@@ -1018,12 +1017,10 @@ static void DrawStairs(int px, int py)
     }
     else
     {
-        Color ch = (Color){ 150, 150, 160, 255 };
-        DrawLineEx((Vector2){ (float)px, (float)py }, (Vector2){ (float)px + TILE, (float)py + TILE }, 3, ch);
-        DrawLineEx((Vector2){ (float)px + TILE, (float)py }, (Vector2){ (float)px, (float)py + TILE }, 3, ch);
-        DrawRectangle(px + 11, py + 12, 10, 9, (Color){ 200, 170, 60, 255 });
-        DrawRing((Vector2){ px + 16.0f, py + 12.0f }, 3, 5, 180, 360, 8, (Color){ 200, 170, 60, 255 });
-        DrawRectangle(px + 15, py + 15, 2, 4, (Color){ 60, 40, 10, 255 });
+        Color ch = (Color){ 120, 120, 134, 255 };
+        DrawLineEx((Vector2){ (float)px + 2, (float)py + 2 }, (Vector2){ (float)px + TILE - 2, (float)py + TILE - 2 }, 3, ch);
+        DrawLineEx((Vector2){ (float)px + TILE - 2, (float)py + 2 }, (Vector2){ (float)px + 2, (float)py + TILE - 2 }, 3, ch);
+        DrawTextureEx(A.gKey, (Vector2){ (float)px + 4, (float)py + 2 }, 0, 0.75f, (Color){ 120, 100, 60, 255 });
     }
 }
 
